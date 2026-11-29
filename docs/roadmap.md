@@ -235,9 +235,8 @@ The evidence from Phases 6–9 (backends, policies, the route tester) is what ma
 
 ## Milestones outside the phase sequence
 - **Extension seam proof (after Phase 2):** runs as Phase 3 sub-phase 3.0 (2026-11-01). Besides kinds and detection, it adds the seams a downstream needs to ship a whole feature without forking: API endpoints, background collectors, check inputs, capabilities, a published shell package, in-page slots and chart extension values. `examples/downstream` uses every seam and runs in CI, so the proof is kept rather than thrown away. This validates D-003 before later phases build on it.
-- **MCP server, in two forms (D-089):** one read-only tool set (installs, findings with evidence and suggested fixes, the computed views), growing as later phases add API such as the route tester (Phase 9). An agent never sees more than the person or identity it acts for, and its calls are audited.
-  1. **Local MCP in kgwctl (first):** stdio, reads with the user's kubeconfig, so the API server enforces their RBAC.
-  2. **Remote MCP on Snellius (after Phase 7):** OAuth 2.1 resource server per the MCP spec, through the same `Authorizer` and audit log. For hosted agents without Kubernetes credentials, web-based AI clients, and people with SSO but no kubectl.
+- **MCP server (D-089, D-149):** one read-only tool set (installs, findings with evidence and suggested fixes, the computed views), a Snellius package, growing as later phases add API such as the route tester (Phase 9). An agent never sees more than the person or identity it acts for, and its calls are audited.
+  - **Remote MCP on Snellius (after Phase 7):** OAuth 2.1 resource server per the MCP spec, through the same `Authorizer` and audit log. For hosted agents without Kubernetes credentials, web-based AI clients, and people with SSO but no kubectl.
 - **User manual (before Phase 14, user 2026-11-06):** user-facing documentation, written before Phase 14 (AI-Assisted Diagnosis), since its suggestions point users at it. It draws on `docs/documentation-notes.md`, and includes a scalability section: what the UI watches and holds in memory per kind, why some watches are cluster-wide (Services and EndpointSlices, D-031), and measured sizing per cluster size.
 
 ## Deferred / out of roadmap
