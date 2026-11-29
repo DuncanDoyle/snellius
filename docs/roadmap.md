@@ -180,6 +180,17 @@ This is an upgrade decision for the operator (D-088), covering kgateway, its Env
 
 **Design question:** where this UI's job stops and the job of the metrics platform starts.
 
+**Idea: alerting through exported findings (user, 2026-11-29).** Snellius publishes its findings as Prometheus metrics, so the platforms people already run (Prometheus, Thanos, Grafana, Datadog, an OTel Collector that scrapes) can alert on them. Snellius never becomes an alerting platform: no rule engine and no notification routing.
+1. **Metric contract.** Metrics are per install, not per route: `snellius_active_findings{install,code,severity}`, `snellius_finding_evaluation_state{install,code,state}` (complete, pending or unavailable) and `snellius_finding_last_successful_evaluation_timestamp_seconds{install,code}`. Codes and severities come from fixed allowlists. Names, hosts, messages, versions, UIDs and evidence are never labels. Pull (`/metrics`) comes first and native OTLP later. Two tested example alert rules (a sustained finding, lost observation) ship outside the default chart install and are documented on snellius.dev. The first code is KGWUI-023. The design decides whether 001, 013 and 025/026 join in v1.
+2. **Release blockers.**
+   1. Disclosure: opt-in, on a separate protected listener, never on the probe port. A decision under D-085 sets the boundary for machine consumers (who can read dashboards, rules, remote-write data and notifications).
+   2. False recovery: a finding drops to zero only after a complete assessment. Pending and unavailable are not cleared. Tests cover lost route, ownership and endpoint inputs, stalled collection and the warm-up after a restart.
+3. **Two profiles, one engine.** The full Snellius with the metrics port on, or a headless `snellius-agent`: its own command and image, with no web assets, API, sessions, OIDC or MCP, and read-only RBAC. One Helm chart offers both profiles, never both in one release. The agent is for production clusters where the UI isn't allowed. The flow there: the agent alerts, the operator captures a `kgwctl bundle`, and opens it in Snellius bundle mode outside production (E16).
+4. **Shared runtime.** The live wiring moves out of `pkg/app` (cache start, kind discovery, pack and extension collectors, engine loop) into a runtime both entry points use. One exporter reads one published model per scrape.
+5. **One publisher per scope.** By default one profile runs. When alerting must survive UI maintenance or needs its own identity, both can run, and only the agent publishes. No leader election in v1: rollouts don't overlap, and the observation gap is documented.
+6. **Extension seam (D-003).** A downstream build can make its own headless agent with its own detectors, checks and collectors, and opts its codes into the metric catalog explicitly. The design defines what `extension.Deps` supplies without the UI.
+7. kgwctl is not the exporter. It stays capture and one-shot.
+
 ### Phase 12 — Runtime Filter Chain
 **Status:** Not started
 **Docs:** `docs/phases/phase-12/`
