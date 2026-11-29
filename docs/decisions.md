@@ -1887,3 +1887,12 @@ Measured on the reference machine, 5 runs per world:
 **Alternatives:** one tab per section (Ctrl+F finds only the open tab); full-width collapsible bands with a jump bar (Codex's pick; weaker location signal); keeping the right-hand column (the hierarchy leaves the top and the order changes with width).
 
 **Consequences:** Ships as `v0.9.2`, before Phase 9. Core pages stop using the two-column layout; `DetailColumns` stays exported for downstream builds. The Runtime group is where xdsview information lands in later phases. The Phase 9 branch uses D-139 … D-147, so this entry takes D-148.
+
+## D-149 — The local MCP host is a downstream CLI build; remote MCP no longer waits for it (2026-11-29, roadmap, amends D-089)
+**Status:** accepted (user, 2026-11-29)
+
+**Context:** D-089 put the local stdio MCP in kgwctl, before the remote MCP on Snellius. The program's edge E10 and kgwctl D-023 put the local stdio host in a downstream CLI build on kgwctl `pkg/cli` instead.
+
+**Decision:** Point 2 of D-089 changes: the local stdio MCP is hosted by a downstream CLI build on kgwctl `pkg/cli`, not by public kgwctl. The remote MCP on Snellius no longer waits for the local form. The shared read-only tool set stays a Snellius package that both hosts use (D-089 point 1).
+
+**Consequences:** The roadmap's MCP milestone lists the remote MCP on Snellius as its public form. Points 1, 3 and 4 of D-089 stand.
