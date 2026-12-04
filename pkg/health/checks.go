@@ -218,6 +218,7 @@ func (c controllerCheck) Run(ctx RunContext) ([]Finding, CheckResult) {
 		if Desired(d) == 0 {
 			reason = comparekey.ReasonScaledToZero
 		}
+		f.branch = comparekey.BranchControllerNotReady
 		f.Compare = &CompareData{Key: comparekey.Key(in.Install.ID(), CodeControllerNotReady, comparekey.BranchControllerNotReady, r, ""), Reason: reason}
 		if in.Process != nil {
 			addNotReadyFacts(&f, &in.Process.Controller, d.Namespace, d.Status.ReadyReplicas, Desired(d))

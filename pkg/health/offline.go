@@ -148,11 +148,14 @@ func offlineRewrite(c Check, in Input, fs []Finding, cr CheckResult, rep *Offlin
 			keys[i][comparekey.Key(in.Install.ID(), code, b.name, subj, "")] = true
 		}
 	}
-	// A finding of a decided branch must carry one of its assessed keys; any other withdraws the branch.
+	// Each finding counts for the branch that tagged it, never by code. A finding
+	// without a known branch could come from any decided one, so it withdraws them all;
+	// a decided branch's finding must have its code and an assessed key.
 	for _, f := range fs {
-		for i, b := range e.branches {
-			if outs[i].Decided && slices.Contains(b.codes, f.Code) && (f.Compare == nil || !keys[i][f.Compare.Key]) {
-				outs[i].Decided, outs[i].Reason = false, offlineUnattributed
+		i := slices.IndexFunc(e.branches, func(b offlineBranch) bool { return b.name == f.branch })
+		for j := range outs {
+			if outs[j].Decided && (i < 0 || j == i && (!slices.Contains(e.branches[i].codes, f.Code) || f.Compare == nil || !keys[i][f.Compare.Key])) {
+				outs[j].Decided, outs[j].Reason = false, offlineUnattributed
 			}
 		}
 	}
@@ -166,7 +169,7 @@ func offlineRewrite(c Check, in Input, fs []Finding, cr CheckResult, rep *Offlin
 		rep.Assessed = append(rep.Assessed, slices.Sorted(maps.Keys(keys[i]))...)
 	}
 	for _, f := range fs {
-		if i := slices.IndexFunc(outs, func(o OfflineBranch) bool { return o.Decided && slices.Contains(o.Codes, f.Code) }); i >= 0 {
+		if i := slices.IndexFunc(outs, func(o OfflineBranch) bool { return o.Decided && o.Branch == f.branch }); i >= 0 {
 			kept = append(kept, f)
 		}
 	}

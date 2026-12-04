@@ -371,6 +371,9 @@ type Finding struct {
 	parent *objects.ParentRef
 	// reg is 1 + the finding's ownedSet entry, 0 for none; only ownedSet.add sets it.
 	reg int32
+	// branch is the offline matrix branch that produced the finding; only a
+	// decide-now producer sets it (bundle library design §7.1).
+	branch string
 }
 
 // CheckResult records whether a check could collect current input. A Required

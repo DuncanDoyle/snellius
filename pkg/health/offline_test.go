@@ -301,3 +301,46 @@ func TestOfflineUnattributedFindingWithdrawsTheBranch(t *testing.T) {
 		}
 	}
 }
+
+// A finding tagged with the decided branch but another code, or with no branch
+// at all, withholds the assessment (step 3 re-review #1).
+func TestOfflineMislabelledFindingWithdrawsTheBranch(t *testing.T) {
+	w := currentWorld(2, 1)
+	in := offlineInput(t, w, true)
+	good := CompareData{Key: key005(w), Reason: comparekey.ReasonNotReady}
+	for name, f := range map[string]Finding{
+		"other code": {Code: "KGWUI-999", Severity: SeverityError, Compare: &good, branch: comparekey.BranchControllerNotReady},
+		"no branch":  {Code: CodeControllerNotReady, Severity: SeverityError, Compare: &good},
+	} {
+		rep := &OfflineReport{}
+		fs, cr := offlineRewrite(controllerCheck{}, in, []Finding{f}, ok(controllerCheck{}.Name(), true, in.Now), rep)
+		if len(rep.Assessed) != 0 || len(fs) != 0 || cr.OK {
+			t.Errorf("%s: assessed %v, findings %+v, result %+v; want could not check", name, rep.Assessed, fs, cr)
+		}
+	}
+}
+
+// Findings count for the branch that produced them, not by code: a could-not-check
+// branch's finding with the same code leaves the decided branch alone (step 3 re-review #3).
+func TestOfflineBranchesSharingACode(t *testing.T) {
+	const name, code = "synthetic", "KGWUI-900"
+	subj := objects.Ref{Group: "apps", Kind: "Deployment", Namespace: "kgw", Name: "c"}
+	synthetic := funcCheck{name: name}
+	offlineMatrix[name] = offlineEntry{check: synthetic, branches: []offlineBranch{
+		{name: "decides", codes: []string{code}, decide: func(Input) (objects.Ref, string) { return subj, "" }},
+		cnc("cannot", code),
+	}}
+	t.Cleanup(func() { delete(offlineMatrix, name) })
+	in := offlineInput(t, currentWorld(1, 1), false)
+	k := comparekey.Key(in.Install.ID(), code, "decides", subj, "")
+	decided := Finding{Code: code, Severity: SeverityWarning, Compare: &CompareData{Key: k}, branch: "decides"}
+	other := Finding{Code: code, Severity: SeverityWarning, branch: "cannot"}
+	rep := &OfflineReport{}
+	fs, _ := offlineRewrite(synthetic, in, []Finding{decided, other}, CheckResult{Name: name, OK: true}, rep)
+	if !slices.Equal(rep.Assessed, []string{k}) || len(fs) != 1 || fs[0].branch != "decides" {
+		t.Errorf("assessed %v, kept %+v; want the decided branch and its finding only", rep.Assessed, fs)
+	}
+	if got := []bool{rep.Branches[0].Decided, rep.Branches[1].Decided}; !slices.Equal(got, []bool{true, false}) {
+		t.Errorf("decided %v; want [true false]", got)
+	}
+}
