@@ -153,6 +153,11 @@ The caller reads the archive with `kgwbundle.Read`. The error is for a programmi
 - `health.Input.Offline` and `engine.Config.Offline` (`*health.Offline`); the engine builds `health.Input` (`pkg/engine/engine.go:484`).
 - `health.AvailNotCollected`.
 - `health.Finding.Compare *health.CompareData` (`json:"-"`): comparison key and reason token (§8.1), set by the producing branch before IDs are ranked.
+- `health.Offline` and its `Controllers` (`map[types.UID]objects.Ref`): the identified controller Deployments, each UID with its Deployment (§6.2).
+- `health.Report.Offline *health.OfflineReport` (`json:"-"`), nil live: the assessed keys and per-branch outcomes `pkg/offline` reads.
+- `health.OfflineReport` and `health.OfflineBranch`: the types of that report.
+- `setup.EngineConfig`: the client-free engine configuration Build and an offline run share (§6.1).
+- `setup.Selectors`: the detectors' Pod, Deployment and proxy Pod selectors, for the cache and for offline selection.
 
 ## 5. Coverage (D-152)
 
