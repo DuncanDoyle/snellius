@@ -287,22 +287,38 @@ func TestUnknownFieldStillDecides(t *testing.T) {
 // a list that does not re-encode, a value that does not read back as itself at the
 // first decode, and a value the typed form would narrow (step 5 re-review r7, Q8 review).
 func TestUnusableEvidenceBlocks(t *testing.T) {
+	truncated := manifestItems(workloadCopy, func(m map[string]any) { m["reason"] = "truncated: cut at the member limit" })
 	for _, c := range []struct {
-		name    string
-		edits   map[string]func(string) string
-		install bool // whether an install is still detected
+		name     string
+		edits    map[string]func(string) string
+		install  bool                 // whether an install is still detected
+		manifest func(map[string]any) // edits the manifest; nil for none
 	}{
-		{".nan in the workload copy", map[string]func(string) string{workloadCopy: replace(`(\n(\s+)replicas: 1\n)`, "${1}${2}x: .nan\n")}, true},
+		{".nan in the workload copy", map[string]func(string) string{workloadCopy: replace(`(\n(\s+)replicas: 1\n)`, "${1}${2}x: .nan\n")}, true, nil},
+		// The evidence gate refuses a truncated member, but its intact bytes still yield its UIDs.
+		{"workload list marked truncated, payload intact", nil, true, truncated},
+		// A truncated copy whose bytes do not parse may hold another version: the
+		// namespace's independent Deployment reads are withheld, so nothing is identified.
+		{"workload list truncated and unparseable", map[string]func(string) string{workloadCopy: func(string) string { return "items: [\n" }}, false, truncated},
 		{"-0.0 in the workload copy, 0 in the install copy", map[string]func(string) string{
 			workloadCopy: replace(`(\n(\s+)readyReplicas: 1\n)`, "${1}${2}unavailableReplicas: -0.0\n"),
 			installCopy:  replace(`(\n(\s+)readyReplicas: 1\n)`, "${1}${2}unavailableReplicas: 0\n"),
-		}, true},
+		}, true, nil},
 		// The install member reads as a List and is rejected; its own top-level UID still blocks.
-		{"items: [] on the install member", map[string]func(string) string{installCopy: replace(`^`, "items: []\n")}, true},
-		{"spec.replicas 4294967297 in both copies", both(replace(`(\n\s+)replicas: 1\n`, "${1}replicas: 4294967297\n")), false},
-		{"readyReplicas 4294967296 in both copies", both(replace(`(\n\s+)readyReplicas: 1\n`, "${1}readyReplicas: 4294967296\n")), false},
+		{"items: [] on the install member", map[string]func(string) string{installCopy: replace(`^`, "items: []\n")}, true, nil},
+		{"spec.replicas 4294967297 in both copies", both(replace(`(\n\s+)replicas: 1\n`, "${1}replicas: 4294967297\n")), false, nil},
+		{"readyReplicas 4294967296 in both copies", both(replace(`(\n\s+)readyReplicas: 1\n`, "${1}readyReplicas: 4294967296\n")), false, nil},
 	} {
-		in := input(t, rebuild(t, fixture(t, "writer/clean.tar.gz"), c.edits))
+		var manifest []func(map[string]any)
+		if c.manifest != nil {
+			manifest = append(manifest, c.manifest)
+		}
+		in := input(t, rebuild(t, fixture(t, "writer/clean.tar.gz"), c.edits, manifest...))
+		if c.manifest != nil {
+			if i := slices.IndexFunc(in.Lists, func(l offline.List) bool { return l.ID == workloadCopy }); i < 0 || in.Lists[i].State == offline.Complete {
+				t.Errorf("%s: workload list %+v; want not complete", c.name, in.Lists)
+			}
+		}
 		r, err := offline.Run(context.Background(), in, offline.Options{})
 		if err != nil {
 			t.Fatal(err)

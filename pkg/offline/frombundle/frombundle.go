@@ -112,6 +112,7 @@ func Input(b *kgwbundle.Bundle) (offline.Input, error) {
 		}
 	}
 	resourceLists(b, &in, scopes)
+	withholdBlind(b, &in, m.Items)
 	namespaceLists(&in, m.Scope, nsFiles)
 	in.Lists = append(in.Lists, proxyList(b))
 	in.Notes = append(in.Notes, crdNote(b))
@@ -529,9 +530,11 @@ func observations(b *kgwbundle.Bundle, in *offline.Input, p, list string, objs [
 // unusableUIDs are the raw string UIDs of the item at p, its top-level object and any
 // items, as observations without a kind or name. Assembly drops them but conflicts every
 // object that claims one of their UIDs (design §5.4), so an unusable item still blocks its UIDs.
+// They come from the committed bytes under kgwbundle's YAML limits, whatever the evidence
+// gate said, so a truncated or unverified member still blocks.
 func unusableUIDs(b *kgwbundle.Bundle, p string) []offline.Observation {
-	raw, reason := decodeRaw(b, p)
-	if reason != "" {
+	raw, ok := committedRaw(b, p)
+	if !ok {
 		return nil
 	}
 	m, _ := raw.(map[string]any)
@@ -548,6 +551,64 @@ func unusableUIDs(b *kgwbundle.Bundle, p string) []offline.Observation {
 		}
 	}
 	return out
+}
+
+// withholdBlind drops the independent Deployment reads of each namespace where the
+// writer wrote a Deployment copy whose UIDs cannot be recovered (blindCopy): that copy
+// may be another version, so 005 and the controller 021 cannot decide there.
+func withholdBlind(b *kgwbundle.Bundle, in *offline.Input, items []kgwbundle.Item) {
+	blind := map[string]string{} // namespace → the blind member
+	for _, it := range items {
+		ps := strings.Split(it.Path, "/")
+		var ns string
+		switch {
+		case len(ps) == 3 && ps[0] == "workloads" && ps[2] == "deployments.yaml":
+			ns = ps[1]
+		case len(ps) == 5 && ps[0] == "resources" && ps[1] == "apps" && ps[2] == "Deployment":
+			ns = ps[3]
+		default:
+			continue
+		}
+		if _, done := blind[ns]; !done && blindCopy(b, it.Path) {
+			blind[ns] = it.Path
+		}
+	}
+	if len(blind) == 0 {
+		return
+	}
+	in.Observations = slices.DeleteFunc(in.Observations, func(o offline.Observation) bool {
+		r := objects.RefOf(o.Object)
+		p, isBlind := blind[r.Namespace]
+		if o.List != "" || o.Object.GetKind() != "Deployment" || r.Group != "apps" || !isBlind {
+			return false
+		}
+		in.Notes = append(in.Notes, offline.CoverageNote{Input: o.Source, Reason: "withheld: " + p + " holds a copy whose UIDs cannot be read"})
+		return true
+	})
+}
+
+// committedRaw decodes the committed bytes of p under kgwbundle's YAML limits,
+// ignoring the evidence gate; false when there are none or they do not parse.
+func committedRaw(b *kgwbundle.Bundle, p string) (any, bool) {
+	_, data, ok := b.Committed(p)
+	if !ok || data == nil {
+		return nil, false
+	}
+	var raw any
+	if kgwbundle.DecodeYAML(data, &raw, kgwbundle.DefaultYAMLLimits) != nil {
+		return nil, false
+	}
+	return raw, true
+}
+
+// blindCopy reports whether the writer wrote a copy of p (an ok record) whose UIDs
+// cannot be recovered: its bytes are not committed or do not parse. Such a copy may
+// hold another version of an object, so no other read of that object can be the only proof.
+func blindCopy(b *kgwbundle.Bundle, p string) bool {
+	if _, ok := committedRaw(b, p); ok {
+		return false
+	}
+	return slices.ContainsFunc(b.Records(p), func(r kgwbundle.Record) bool { return r.Status == kgwbundle.ItemOK })
 }
 
 // decode reads the objects of the item at p: one object, or the items of a
