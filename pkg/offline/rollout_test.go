@@ -1,0 +1,138 @@
+package offline
+
+import (
+	"slices"
+	"testing"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/DuncanDoyle/snellius/internal/comparekey"
+	"github.com/DuncanDoyle/snellius/pkg/cache"
+	"github.com/DuncanDoyle/snellius/pkg/extension"
+	"github.com/DuncanDoyle/snellius/pkg/health"
+	"github.com/DuncanDoyle/snellius/pkg/install"
+	"github.com/DuncanDoyle/snellius/pkg/objects"
+	"github.com/DuncanDoyle/snellius/pkg/process"
+)
+
+// stuck is a ready controller past its progress deadline at generation gen.
+func stuck(gen, observed int64) *appsv1.Deployment {
+	d := controller(1, 1)
+	d.Generation, d.Status.ObservedGeneration = gen, observed
+	d.Status.Conditions = []appsv1.DeploymentCondition{{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse, Reason: "ProgressDeadlineExceeded"}}
+	return d
+}
+
+var ctrlRef = objects.Ref{Group: "apps", Kind: "Deployment", Namespace: "kgw", Name: "kgateway"}
+
+func key021(ref objects.Ref) string {
+	return comparekey.Key("kgw.kgateway", health.CodeRolloutStuck, comparekey.BranchRolloutController, ref, "")
+}
+
+// branchState is the state of the install's branch named check/branch.
+func branchState(r *Result, check, branch string) string {
+	i := slices.IndexFunc(r.Installs[0].Branches, func(b BranchOutcome) bool { return b.Check == check && b.Branch == branch })
+	if i < 0 {
+		return ""
+	}
+	return r.Installs[0].Branches[i].State
+}
+
+func has021(r *Result) bool {
+	return slices.ContainsFunc(r.Installs[0].Findings, func(f health.Finding) bool {
+		return f.Code == health.CodeRolloutStuck && f.Compare != nil && f.Compare.Key == key021(ctrlRef)
+	})
+}
+
+// Plain inputs (design §6.2, §10): a declared install whose controller comes
+// from an independent read or a complete list decides 005 and 021; an undeclared one cannot.
+func TestPlainInputDecides005And021(t *testing.T) {
+	d := stuck(1, 1)
+	listed := plain(t, d, true)
+	listed.Observations = []Observation{{Object: toU(t, d), Source: "list", List: "deps"}}
+	listed.Lists = []List{{ID: "deps", Kind: deploymentKind, Namespace: d.Namespace, State: Complete}}
+	for name, in := range map[string]Input{"independent read": plain(t, d, true), "complete list": listed} {
+		r := run(t, in)
+		if !decided(r) || branchState(r, "stuck rollouts", comparekey.BranchRolloutController) != branchDecided || !has021(r) {
+			t.Errorf("%s: branches %+v findings %+v; want 005 and 021 decided", name, r.Installs[0].Branches, r.Installs[0].Findings)
+		}
+		if got := branchState(r, "stuck rollouts", comparekey.BranchRolloutProxy); got != branchCouldNotCheck {
+			t.Errorf("%s: proxy 021 %q; want could not check", name, got)
+		}
+	}
+	r := run(t, plain(t, d, false))
+	if decided(r) || branchState(r, "stuck rollouts", comparekey.BranchRolloutController) != branchCouldNotCheck || len(r.Installs[0].Findings) != 0 {
+		t.Errorf("undeclared: %+v; want could not check", r.Installs[0])
+	}
+}
+
+// noRollouts is a pack's process source that reports no rollout.
+type noRollouts struct{}
+
+func (noRollouts) Controller(install.Resolved, *cache.Snapshot) process.Set { return process.Set{} }
+
+func (noRollouts) Proxies(install.Resolved, objects.Ref, *cache.Snapshot) process.Set {
+	return process.Set{}
+}
+
+// A pack with its own process source: the controller 021 could not check and a
+// recorded 021 stays undecided, while 005 still decides (design §6.3).
+func TestCustomProcessSourceCouldNotCheck021(t *testing.T) {
+	in := plain(t, stuck(1, 1), true)
+	r, err := Run(t.Context(), in, Options{Registry: extension.New(extension.WithProcessSource(noRollouts{}))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !decided(r) || branchState(r, "stuck rollouts", comparekey.BranchRolloutController) != branchCouldNotCheck {
+		t.Errorf("branches %+v; want 005 decided and 021 could not check", r.Installs[0].Branches)
+	}
+	rec := Recorded{Install: "kgw.kgateway", Code: health.CodeRolloutStuck, Key: key021(ctrlRef), Reason: comparekey.ReasonProgressDeadline,
+		Severity: health.SeverityWarning, Resource: &ctrlRef}
+	if got := Compare([]Recorded{rec}, r); len(got) != 1 || got[0].Class != UndecidedOffline {
+		t.Errorf("recorded 021: %+v; want undecided offline", got)
+	}
+}
+
+// A recorded 021 clears only on its exact key: current status, no deadline and
+// an identified Deployment. Stale status, a contradictory key or a Gateway stay undecided.
+func TestCompare021(t *testing.T) {
+	exact := Recorded{Install: "kgw.kgateway", Code: health.CodeRolloutStuck, Key: key021(ctrlRef), Reason: comparekey.ReasonProgressDeadline,
+		Severity: health.SeverityWarning, Resource: &ctrlRef}
+	legacy := exact
+	legacy.Key, legacy.Reason = "", ""
+	gw := objects.Ref{Group: "gateway.networking.k8s.io", Kind: "Gateway", Namespace: "kgw", Name: "kgateway"}
+	onGateway := legacy
+	onGateway.Resource = &gw
+	other := ctrlRef
+	other.Name = "other"
+	contradictory := exact
+	contradictory.Key = key021(other)
+	rStuck, rClean := run(t, plain(t, stuck(1, 1), true)), run(t, plain(t, controller(1, 1), true))
+	rStale := run(t, plain(t, stuck(2, 1), true))
+	for _, c := range []struct {
+		name string
+		rec  Recorded
+		r    *Result
+		want []DiffClass
+	}{
+		{"same finding", exact, rStuck, nil},
+		{"cleared on its exact key", exact, rClean, []DiffClass{ClearedOffline}},
+		{"stale status", exact, rStale, []DiffClass{UndecidedOffline}},
+		{"contradictory key", contradictory, rClean, []DiffClass{UndecidedOffline}},
+		{"legacy, same severity", legacy, rStuck, []DiffClass{UndecidedOffline}},
+		{"legacy, now clean", legacy, rClean, []DiffClass{ClearedOffline}},
+		{"legacy on a Gateway", onGateway, rClean, []DiffClass{UndecidedOffline}},
+	} {
+		var got []DiffClass
+		for _, d := range Compare([]Recorded{c.rec}, c.r) {
+			got = append(got, d.Class)
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: %v; want %v", c.name, got, c.want)
+		}
+	}
+	if has021(rStale) || branchState(rStale, "stuck rollouts", comparekey.BranchRolloutController) != branchCouldNotCheck {
+		t.Errorf("stale status: %+v; want could not check and no 021", rStale.Installs[0])
+	}
+}
