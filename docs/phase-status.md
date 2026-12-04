@@ -16,6 +16,7 @@ Status: design and plan r8 on branch `duncandoyle/bundleLibrary` (D-150 … D-15
 - [x] Q0e r5 review (reviews/design-codex-r5.md): four items simplified; r6 written
 - [x] Q0f r6 review (reviews/design-codex-r6.md): two P2s taken; r7 written
 - [x] Q0g r7 review (reviews/design-codex-r7.md): overlay support cut from `v0.10.0`; r8 written
+- [x] Q0h r8 review (reviews/design-codex-r8.md): one P2 wording fix applied (`e8a1517`); no open P1/P2
 - [ ] Q0 owner decision on scope and approval of design r8 and plan (design §17, four questions) ← CURRENT
 - [ ] Q1 (step 1) snellius#79: `walk` observes each informer's access once (D-156)
 - [ ] Q2 (step 2) transforms to `internal/cachefacts`; `Access.NotCollected`, `ModeOffline`, `AvailNotCollected`
