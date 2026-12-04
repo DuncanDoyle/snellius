@@ -1896,3 +1896,80 @@ Measured on the reference machine, 5 runs per world:
 **Decision:** Point 2 of D-089 changes: the local stdio MCP is hosted by a downstream CLI build on kgwctl `pkg/cli`, not by public kgwctl. The remote MCP on Snellius no longer waits for the local form. The shared read-only tool set stays a Snellius package that both hosts use (D-089 point 1).
 
 **Consequences:** The roadmap's MCP milestone lists the remote MCP on Snellius as its public form. Points 1, 3 and 4 of D-089 stand.
+
+## D-150 — E16 ships first as a library-only minor, `v0.10.0` (2026-12-04, bundle library design)
+**Status:** proposed (owner, 2026-11-29: a library-only minor before the bundle-mode UI; the tag is our call)
+
+**Context:** kgwctl Phase 4c.4 needs the Snellius engine to run once on a support bundle (edge E16, snellius#74). The owner wants the library before bundle mode, which comes after Phase 9. kgwctl's design guessed `v0.11.0`, assuming Phase 9 ships first. The Phase 9 design, not yet approved, names `v0.10.0`.
+
+**Decision:** The bundle library ships alone as `v0.10.0`, the next minor after `v0.9.3`, with the snellius#79 fix. No UI, no API endpoint and no bundle-mode authorization. Design: `docs/phases/bundle-library/design.md`.
+
+**Alternatives:** wait for Phase 9 and tag `v0.11.0` (kgwctl 4c.4 waits weeks for a small change); a patch tag (the release adds exported API, so it is a minor).
+
+**Consequences:** Phase 9 ships as `v0.11.0`; its design's "Ships as" line changes when it is approved. The exported contract is listed in design §14.
+
+## D-151 — `cache.Assemble` builds offline snapshots; `pkg/offline` holds the rest (2026-12-04, bundle library design)
+**Status:** proposed
+
+**Context:** An offline run needs the same snapshot a live one-shot gives: the same Pod and Deployment selectors, Service, EndpointSlice and Event facts, CRD metadata and fingerprint. Those transforms are unexported in `pkg/cache`. Phase 5 of kgwctl also needs the run without an archive.
+
+**Decision:** `pkg/cache` gains `Assemble(cfg, lists, at)`, which applies the cache's own transforms to lists a caller supplies, with `ModeOffline`. `pkg/offline` holds the input, the run, the result and the differences, with no archive import. `pkg/offline/frombundle` is the only package that imports kgwbundle.
+
+**Alternatives:** `ListOnce` over client-go fake clients (test code in production; fakes ignore the Events field selector; an error cannot say "not collected"); one `pkg/bundle` (clashes with kgwctl's `pkg/bundle`; Phase 5 has no archive); building the snapshot in `pkg/offline` (copies the cache transforms).
+
+**Consequences:** A test compares `Assemble` with `ListOnce` over the same objects. A boundary test keeps kgwbundle in `frombundle` and client-go clients out of `pkg/offline`.
+
+## D-152 — Not proven complete reads "not collected", never empty (2026-12-04, bundle library design)
+**Status:** proposed
+
+**Context:** kgwbundle `v0.2.1` records no list outcome: an empty resource list writes no item, so "no record" can mean "none" or "not listed" (kgwctl Phase 4c design §5.2). kgwctl D-037 and D-040 say missing data never reads as clean.
+
+**Decision:** `cache.Access` gains `NotCollected`. An input reads OK only on positive evidence: a usable workload list file per namespace (the writer writes empty lists), or a resource kind with at least one record, all usable, in a whole manifest with the `resources` collector `ok` and no failed record on its path. Everything else reads not collected, denied or failed, with its reason. A check whose input is not collected reads "could not check" (`AvailNotCollected`), not KGWUI-008. Format 0 inputs in `Missing()` read not collected.
+
+**Alternatives:** treat a served registry kind as empty when the `resources` collector is `ok` (relies on writer behaviour the bundle does not record; open question 1 of the design); read the recorded check report's "cluster access" result (mixes capture-time evidence into the recompute).
+
+**Consequences:** On `v0.2.1` bundles, checks over kinds with no objects read "could not check". Design §11 proposes list outcomes to kgwctl, which lift this.
+
+## D-153 — One offline run, and each check declares what one snapshot proves (2026-12-04, bundle library design)
+**Status:** proposed (owner input 2 on snellius#74; kgwctl Phase 4c design §7)
+
+**Context:** Holds and grace periods decide over time. History branches count growth or Event deltas. A single pass today reads held items as pending, and a check that reads another check's held output, such as KGWUI-018, can read OK in that pass.
+
+**Decision:** An offline run fixes `Now` and the clock at the manifest end, uses a fresh engine and computes once. Each check implements `health.OfflineChecker` with a class: instant, held, history or mixed. Offline, held items become `Unestablished` entries ("corroborated, not established") with the evidence that would establish them, and history branches call `CouldNotCheck`; instant branches still decide. A result that is pending, holds, has undecided branches, or comes from a check without a rule never reads clean.
+
+**Alternatives:** use creation times as first sight (still not proof for a hold, and a generation change resets it); one engine-wide "offline means pending" rule (loses the evidence and the instant branches of mixed checks); a separate offline engine (two copies of the rules).
+
+**Consequences:** A test requires an offline rule for every core and pack check. Downstream checks without one read "could not check" offline. Live behaviour does not change.
+
+## D-154 — Recorded and recomputed findings stay apart, in four difference classes (2026-12-04, bundle library design)
+**Status:** proposed (owner input 1 on snellius#74; kgwctl Phase 4c design §7)
+
+**Context:** A bundle holds the check report from capture time, written by kgwctl in its own schema. The offline run uses this Snellius version on the same evidence.
+
+**Decision:** The result keeps recomputed findings, unestablished entries and the recorded findings in separate lists. `offline.Compare` matches by install and finding ID and gives changed, cleared offline (only when every check owning the code decided), undecided offline, and new offline. The caller supplies recorded findings, because kgwctl owns the report schema.
+
+**Alternatives:** Snellius parses kgwctl's report (couples Snellius to another tool's output schema); merge both lists with a source label (hides that the engine versions differ).
+
+**Consequences:** Bundle mode later needs typed recorded findings; design §11 asks kgwbundle for them.
+
+## D-155 — Join tolerance from the capture span; writer accounting proposed to kgwctl (2026-12-04, bundle library design)
+**Status:** proposed
+
+**Context:** Checks join metrics or proxy stats with objects. In `v0.2.1`, `capturedAt` is staging time, not read time, so two reads can only be bounded by the run's start and end.
+
+**Decision:** Offline joins are allowed when the capture span (manifest end minus start) is within a tolerance, 30 s by default (the live metrics max age at the default interval). Above it, the joined values are unavailable and their checks read "could not check". Design §11 proposes, as one `cross-repo` issue after owner approval, list outcomes per kind and namespace, read times per item, and typed recorded findings, all additive to format 1.
+
+**Alternatives:** trust `capturedAt` as read time (it is not); never join offline (KGWUI-001 and 024 would never decide).
+
+**Consequences:** Long captures decide fewer metric checks until the writer records read times.
+
+## D-156 — `walk` reads each informer's access once (2026-12-04, snellius#79)
+**Status:** proposed (kgwctl request)
+
+**Context:** `(*Cache).walk` reads an informer's access for `Access`, then again for `Synced`. An informer that syncs in between gives `Synced` true while its kind still reads loading. kgwctl hit it in CI. Present in `v0.9.0` … `v0.9.3`.
+
+**Decision:** Read each informer's access once per walk and derive both values from it, for served kinds, Pods and Deployments, as Namespaces already do.
+
+**Alternatives:** document the race (consumers rely on one pass being consistent).
+
+**Consequences:** Ships in `v0.10.0`. A test with an informer whose sync state flips between calls checks the invariant.
