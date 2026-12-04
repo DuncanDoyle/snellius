@@ -1,54 +1,63 @@
 # Bundle library (E16): Implementation plan
 
-**Design:** `design.md` (this directory). Read it first; §4 (API), §5 (coverage), §7 (offline rules) and §8 (differences) are binding.
+**Design:** `design.md` (this directory), r2. Read it first; §4 (API), §5 (coverage), §7 (branch matrix) and §8 (comparison) are binding.
 **Base:** `91e7d1c`
-**Ships as:** `v0.10.0`, through the release gate after the phase review (design §14).
-**Sub-phases:** none planned. Each step below is one reviewable PR into a phase branch, `duncandoyle/bundleLibrary`, which merges into main after the phase review.
+**Ships as:** `v0.10.0`, through the release gate after the phase review (design §14). Previous tag: `v0.9.3`.
+**Sub-phases:** none planned. Each step is one reviewable PR into the phase branch `duncandoyle/bundleLibrary`, which merges into main after the phase review. An accepted architecture finding that changes the design becomes a planned sub-phase with an amended `decisions.md` entry and owner approval, never a fix inside a step.
 
 ## Global constraints
 
-- Live behaviour does not change. Every new path runs only when `health.Input.Offline` is set, or through `cache.Assemble`. The existing Go, web and e2e tests pass unchanged; a step that has to change an existing test explains why in its PR.
-- API changes are additive only: new packages, new exported names, new fields with `omitempty`. No existing exported name changes shape.
+- Live behaviour does not change. Offline paths run only when `engine.Config.Offline` is set. Existing Go, web and e2e tests pass unchanged; a step that must change one says why in its PR.
+- The tagged contract is design §4.1–§4.2 and §8.1. Everything else stays unexported or is documented as wiring (§4.3).
 - One new dependency: `github.com/DuncanDoyle/kgwbundle` `v0.2.1`, imported only by `pkg/offline/frombundle` (boundary test).
 - No package under `pkg/offline` imports a client-go client package or makes a network call.
-- Offline never turns missing data into an empty list or a clean check (design §1 anti-goals). A reviewer rejects any default that does.
-- Change size: the release touches more than 5 files and adds more than 400 lines. Owner approval of this plan covers that; a step that grows past its row asks again.
+- Only the decide-now branches of design §7.2 decide. Every other branch, and every downstream check, reads "could not check" (D-157). A reviewer rejects any default that turns missing data into an empty list, a clean check, a healthy install or a cleared finding.
+- Change size: the release touches more than 5 files and adds more than 400 lines. Owner approval of this plan covers that; a step that grows past its estimate by half asks again.
 - Comments 1–2 lines; Go doc comments on every exported name. Plain English. Public repo: no vendor or company names; write "downstream builds".
-- Gates per step: `go build ./...`, `go vet ./...`, `golangci-lint run`, `go test ./...` (race build as CI runs it). Web gates only if a step touches `web/` (none is planned).
+- Gates per step: `go build ./...`, `go vet ./...`, `golangci-lint run`, `go test ./...` with the race build CI runs. Steps touching engine, cache or health paths also trigger the `bench` workflow on their PR.
 
 ## Steps
 
-| Step | Outcome | Test boundary | Done when |
-|---|---|---|---|
-| 1 | snellius#79: `walk` reads each informer's access once; `Access` and `Synced` come from that read (design §12) | `pkg/cache` test with an informer whose `HasSynced` flips between calls: every snapshot with `Synced` has no loading required input; the same for `Fingerprint` | test fails before the fix and passes after; all cache tests pass |
-| 2 | `cache.Assemble`, `cache.Listed`, `cache.ModeOffline`, `Access.NotCollected`; `health.AvailNotCollected` and `AccessAvailability` reading it (design §4.1) | `pkg/cache` tests: the same objects through `Assemble` and through `ListOnce` over fake clients give equal objects and `Source`; an input the config asks for and the lists omit reads `NotCollected`; a denied list reads denied with no objects; `Synced` is true; scoped lists fill `NamespaceAccess` | parity and never-empty tests pass |
-| 3 | Offline mechanism in `pkg/health`: `Input.Offline`, `OfflineChecker`, `OfflineRule`, `RunContext.Unestablished`, `RunContext.CouldNotCheck`, `CheckResult.Unestablished` and `Undecided`, and the safety net (design §4.2, §7.1) | `pkg/health` tests: `Unestablished` panics outside offline mode; a check with a `Hold` and no rule reads could not check offline; a live run is byte-identical with and without the new fields | mechanism tests pass; existing health tests unchanged |
-| 4 | Offline rules for every core and kgateway pack check, per design §7.2: classes, codes, `Unestablished` evidence, `CouldNotCheck` branches, the `NotCollected` → could not check rule, message-derived text unknown for unreliable messages | per-code tests on plain snapshots (design §13.2): 003, 006, 011, 012, 016 (2.3/2.4), 018, 023, 025, 026 corroborated with evidence; 007, 020 could not check; 019 and 024 both branches in one run; 004's four undecided cases; a test that every registered check has a rule whose codes cover what it raises | every row of design §7.2 has a test; any deviation recorded in `decisions.md` |
-| 5 | `pkg/offline`: `Input`, `Options`, `Build`, `Run`, `Result`, `Version`, `DefaultTolerance`; fixed clock at `End`, fresh engine, one `Compute`; controller metrics and proxy stats through the existing parse and publish paths; join tolerance (design §4.3, §6) | `pkg/offline` tests on plain inputs: two runs give equal results; span above tolerance makes 001 and 024 could not check while instant checks decide; `Version` from build info; convergence `unknown`; a downstream registry's checks run | tests pass; external-package test builds a run with no archive (design §10) |
-| 6 | `offline.Compare` and the four difference classes (design §8) | table tests: changed, cleared offline, undecided offline (linked to its `Unestablished` entry), new offline, a recorded code no check owns | tests pass |
-| 7 | `pkg/offline/frombundle.Input` on kgwbundle `v0.2.1`: evidence rule, statuses, whole manifest, the `v0.2.1` completeness rule, format 0, scope and `OutsideBound`, exclusions, proxy inventory, redaction (design §5) | every fixture in kgwbundle `testdata/conformance`, located in the pinned module with `go list -m`, with the hand-written expectations of design §13.1; boundary test in `internal/boundary` | every fixture class has its expectation; `go mod tidy` adds only kgwbundle and its YAML module |
-| 8 | Docs: README section "Offline runs (library)" with a runnable example (`Example` test), `docs/findings.md` offline line per code, `docs/documentation-notes.md` entry; `decisions.md` updated for any change found while building | the `Example` test runs the README code | docs match the code; README example compiles and runs |
+Estimates are lines of Go including tests.
 
-Steps 1 and 2 are independent of each other. Step 3 comes before 4. Step 5 needs 2 and 3. Step 6 needs 5. Step 7 needs 5. Step 8 is last.
+| Step | Outcome | Test boundary | Done when | Size |
+|---|---|---|---|---|
+| 1 | snellius#79 (design §12) | `pkg/cache`: flipping `HasSynced`; scoped or multi-selector with one denied and one loading informer; list mode with a failed required informer; `Snapshot` and `Fingerprint` separately | each test fails before the fix and passes after | ~150 |
+| 2 | Move the snapshot transforms into `internal/cachefacts`; `pkg/cache` uses them; `Access.NotCollected`, `ModeOffline`, `AvailNotCollected` | existing cache tests unchanged; byte-equal snapshots and fingerprints before and after the move | no behaviour change; bench within its budgets | ~300, mostly moved |
+| 3 | **Vertical slice.** `pkg/offline` with `Input`, `Run` (assembly, fixed clock, one `Compute`, `engine.Config.Offline`), the matrix mechanism with every check could-not-check except 021, `Result`, `Compare` with the comparison key for 021, and `frombundle` for workloads only, run on `writer/clean` | one test from the pinned fixture to a `Difference`: 021 decides, every other branch could not check, install state unknown, never healthy; the matrix test lists every registered check | the slice runs end to end; the API shape is reviewed before more branches land | ~600 |
+| 4 | Coverage in `frombundle`: whole manifest, the three domains, the `v0.2.1` completeness rules, proxy inventory reconciliation, client-free discovery, format 0, redaction marks (design §5) | every fixture in kgwbundle `testdata/conformance`, located with `go list -m`, with design §13.1's expectations; the three built cases (omitted workload namespace, missing proxy record, unlisted resource member) | every fixture class asserted; `go mod tidy` adds only kgwbundle and its YAML module | ~700 |
+| 5 | Decide-now status branches: 002 (resource status), 014, 017, 005; their comparison keys | per-branch tests on plain inputs; two 002 conditions on one Gateway, one clears; legacy recorded 002 is undecided | matrix rows match the code | ~400 |
+| 6 | KGWUI-004 and KGWUI-023 (corroborated) with assessed subjects | 004's four undecided cases and one decided case; 023 corroborated with counts; recorded 023 with a route list not collected stays undecided; `writer/outside-bound` end to end per design §13.1 | kgwctl 4c.4 acceptance cases for 004 and 023 pass | ~500 |
+| 7 | KGWUI-024 withheld branch with the expected-Pod rule (design §6.2); released branch could not check | 024 in both directions; two replicas with one missing scrape; missing or reversed capture time; positive next to a gap; span above tolerance | kgwctl 4c.4 acceptance case for 024 passes | ~400 |
+| 8 | Remaining tests and docs: redaction at the parser boundary (015), overlay test (design §10), downstream check with a `Hold`, two runs equal; README "Offline runs (library)" with a runnable `Example`; `docs/findings.md` offline line per code; `docs/documentation-notes.md` | the `Example` test runs the README code | docs match the code | ~300 |
+
+Order: 1 and 2 are independent; 3 needs 2; 4–7 need 3 and can land in any order; 8 is last.
 
 ## Review Focus
 
-1. A served kind with no objects in a `v0.2.1` bundle: `NotCollected`, and the checks that need it read could not check, not clean (design §5.2).
-2. KGWUI-023 offline: corroborated, not established, with Service, port and endpoint counts; never a finding, never clean.
-3. KGWUI-024 offline: the withheld gauge decides and the release branch reads could not check in the same result.
-4. A recorded finding whose check could not decide offline is undecided offline, never cleared offline.
-5. A downstream check that only knows `Hold`: could not check offline.
-6. A live run after this release: unchanged results and wire shapes (the existing API and engine tests).
+1. A recorded finding clears only when the recompute assessed the same branch and subject with complete inputs (024 both directions, 023 with a missing route list).
+2. Comparison keys survive a sibling clearing; a recorded entry without a key is undecided.
+3. `writer/outside-bound`: the controller and the `kgateway-system` Gateway survive; proxy Pods complete only in `default`; 004 could not check.
+4. No offline install reads healthy, and nothing exported carries a second assessment.
+5. A downstream check, or any branch not in the decide-now list, reads could not check.
+6. A live run after this release: unchanged results and wire shapes.
 
 ## Phase review and release
 
-1. **Phase review.** A cross-model review of `91e7d1c..HEAD` against the design and this plan, both dimensions, to `reviews/phase-<reviewer>.md`, then triage. Accepted findings become stabilization sub-phases.
+1. **Phase review.** A cross-model review of `91e7d1c..HEAD` against the design and this plan, both dimensions, to `reviews/phase-<reviewer>.md`, then triage. Accepted findings become stabilization sub-phases; architecture changes become a planned sub-phase with a decision amendment.
 2. **Phase close.** Exit gates of the lifecycle skill; `bundle-library-complete.md`; `roadmap.md` and `phase-status.md` updated.
-3. **Release gate** (design §14): name the release (`v0.10.0`, candidate SHA, previous tag `v0.9.3`); reuse the phase review if it covers the whole range, else review the rest; pre-release check (the README example from a clean module with `go get`, changed names against kgwctl's Phase 4c §7 needs, every open owner question settled); freeze; owner approval of the exact SHA with every CI workflow green; tag.
-4. **After the tag** and its checks: update E16 in the program file (its own commit in kgateway-tooling, approved like any commit), and file one `cross-repo` issue in kgwctl naming E16 and `v0.10.0`. Close snellius#79 with the root cause and the commit. Comment on snellius#74 with what the library covers and what waits for bundle mode.
+3. **Release gate.**
+   - Name the release: `v0.10.0`, the candidate SHA, previous tag `v0.9.3`.
+   - Review `v0.9.3..candidate`. The phase review covers `91e7d1c..candidate`; the four docs commits between `v0.9.3` and `91e7d1c` (`4c0effc`, `9003603`, `3f10901`, `91e7d1c`) are reviewed at the gate unless an existing review covers them.
+   - Pre-release check before freeze: a clean module outside the repo requires the candidate (pseudo-version) and kgwbundle `v0.2.1`, as kgwctl will, and runs the README example on a pinned fixture. Compare the exported names with kgwctl's Phase 4c §7 needs. Settle every open owner question.
+   - Freeze. Any change reopens the review and the pre-release check for it.
+   - Candidate CI: `ci` and `e2e` on the exact SHA, and `bench` (it runs only on PRs that touch its paths, or by manual dispatch: dispatch it on the candidate when the last PR did not run it). Compare against the workflow list so a missing run blocks.
+   - Owner approval of the exact SHA, then the tag.
+4. **After the tag.** `release.yaml` runs only on the tag push: wait for it to pass. Then update E16 in the program file (its own commit in kgateway-tooling, approved like any commit), file one `cross-repo` issue in kgwctl naming E16 and `v0.10.0`, close snellius#79 with root cause and commit, and comment on snellius#74 with what the library covers.
 
 ## Out of this release (tracked in phase-status)
 
 - Bundle mode: UI, API, upload and its authorization model, after Phase 9.
+- Promoting could-not-check branches (design §7.2 "promotable"), each additive.
 - The writer accounting request to kgwctl (design §11), once the owner approves.
-- Controller logs, config dumps and listener evidence offline.
+- Controller logs, proxy stats, config dumps and listener evidence offline.
