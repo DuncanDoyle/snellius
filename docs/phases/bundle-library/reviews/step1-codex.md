@@ -19,7 +19,7 @@ I reviewed `git diff 80e0f0b..HEAD` without editing files or running tests. The 
 
 Both findings are resolved. No new P1–P3 findings in the fix round.
 
-- **Finding 1 · P2 · Resolved.** The amended step 1 plan explicitly allows the list-mode and Namespaces preservation cases to pass on the old code. Tests of the fix still have to fail before it and pass afterward. [implementation-plan.md:26](https://github.com/DuncanDoyle/snellius/blob/8fc17339b71b8bd42a9251dc88b0502ba99fa3b6/docs/phases/bundle-library/implementation-plan.md#L26)
+- **Finding 1 · P2 · Resolved.** The amended step 1 plan explicitly allows the list-mode and Namespaces preservation cases to pass on the old code. Tests of the fix still have to fail before it and pass afterward. [implementation-plan.md:26](https://github.com/DuncanDoyle/snellius/blob/6373e36a505d0cdbd118a7c0aad210fbfea61cc6/docs/phases/bundle-library/implementation-plan.md#L26)
 - **Finding 2 · P3 · Resolved.** The test puts the loading and denied informers in separate namespaces and runs them in both orders. Each iteration checks `Synced == false`, denied aggregate `Access`, and the presence and state of both `NamespaceAccess` entries. The namespace assertions run regardless of `Synced`. The author’s mutation check failed in both orders when `Synced` was derived from the aggregate. [walk_test.go:113](https://github.com/DuncanDoyle/snellius/blob/8fc17339b71b8bd42a9251dc88b0502ba99fa3b6/pkg/cache/walk_test.go#L113)
 
 `git diff --check` passed for both diffs. The build, lint, and test results were supplied by the author. I made no edits.
