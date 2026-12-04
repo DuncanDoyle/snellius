@@ -601,10 +601,10 @@ func access(t tracked) Access {
 	return t.progress.access(t.inf.HasSynced())
 }
 
-// accessAll merges several informers of one kind: the first that is not OK wins.
-func accessAll(ts []tracked) Access {
-	for _, t := range ts {
-		if a := access(t); !a.OK {
+// accessAll merges the observed access of several informers of one kind: the first that is not OK wins.
+func accessAll(as []Access) Access {
+	for _, a := range as {
+		if !a.OK {
 			return a
 		}
 	}
@@ -642,17 +642,22 @@ type accessSet struct {
 	byNS map[schema.GroupVersionResource]map[string]Access
 }
 
-// put records ts, the informers of gvr. A cluster-wide cache merges them with
-// accessAll; a scoped one merges each namespace's that way and the namespaces to the worst.
-func (s *accessSet) put(c *Cache, gvr schema.GroupVersionResource, ts []tracked) {
+// put reads the access of ts, the informers of gvr, once each and returns it in
+// ts's order. A cluster-wide cache merges them with accessAll; a scoped one
+// merges each namespace's that way and the namespaces to the worst.
+func (s *accessSet) put(c *Cache, gvr schema.GroupVersionResource, ts []tracked) []Access {
+	as := make([]Access, len(ts))
+	for i, t := range ts {
+		as[i] = access(t)
+	}
 	if c.namespaces == nil || len(ts) == 0 || ts[0].namespace == metav1.NamespaceAll {
-		s.all[gvr] = accessAll(ts)
-		return
+		s.all[gvr] = accessAll(as)
+		return as
 	}
 	byNS := make(map[string]Access, len(c.namespaces))
-	for _, t := range ts {
+	for i, t := range ts {
 		if a, seen := byNS[t.namespace]; !seen || a.OK {
-			byNS[t.namespace] = access(t)
+			byNS[t.namespace] = as[i]
 		}
 	}
 	agg := Access{OK: true}
@@ -664,28 +669,30 @@ func (s *accessSet) put(c *Cache, gvr schema.GroupVersionResource, ts []tracked)
 		s.byNS = map[schema.GroupVersionResource]map[string]Access{}
 	}
 	s.byNS[gvr] = byNS
+	return as
 }
 
 // walk reads every store once and calls visit per object: each served kind,
 // then Namespaces, then Pods and Deployments deduplicated by UID across their
 // informers. It returns every kind's access and whether every informer has
-// synced or failed. Snapshot and Fingerprint share it so they always agree.
+// synced or failed, both from one read of each informer's access. Snapshot and
+// Fingerprint share it so they always agree.
 func (c *Cache) walk(visit func(gvr schema.GroupVersionResource, o any)) (accessSet, bool) {
 	acc := accessSet{all: make(map[schema.GroupVersionResource]Access, len(c.dyn)+6)}
 	synced := true
 	settled := func(a Access) bool { return a.OK || a.Denied || (a.Err != "" && !c.listed) }
 	for gvr, ts := range c.dyn {
-		acc.put(c, gvr, ts)
-		for _, t := range ts {
-			synced = synced && (c.listOnly[gvr] || settled(access(t)))
+		as := acc.put(c, gvr, ts)
+		for i, t := range ts {
+			synced = synced && (c.listOnly[gvr] || settled(as[i]))
 			for _, o := range t.inf.GetStore().List() {
 				visit(gvr, o)
 			}
 		}
 	}
 	acc.all[NamespacesGVR] = access(c.ns)
-	acc.put(c, PodsGVR, c.pods)
-	acc.put(c, DeploymentsGVR, c.deploys)
+	podAccess := acc.put(c, PodsGVR, c.pods)
+	deployAccess := acc.put(c, DeploymentsGVR, c.deploys)
 	synced = synced && settled(acc.all[NamespacesGVR])
 	for _, o := range c.ns.inf.GetStore().List() {
 		visit(NamespacesGVR, o)
@@ -694,9 +701,10 @@ func (c *Cache) walk(visit func(gvr schema.GroupVersionResource, o any)) (access
 	for _, group := range []struct {
 		gvr schema.GroupVersionResource
 		ts  []tracked
-	}{{PodsGVR, c.pods}, {DeploymentsGVR, c.deploys}} {
-		for _, t := range group.ts {
-			synced = synced && settled(access(t))
+		as  []Access
+	}{{PodsGVR, c.pods, podAccess}, {DeploymentsGVR, c.deploys, deployAccess}} {
+		for i, t := range group.ts {
+			synced = synced && settled(group.as[i])
 			for _, o := range t.inf.GetStore().List() {
 				if uid := o.(metav1.Object).GetUID(); !seen[uid] {
 					seen[uid] = true
