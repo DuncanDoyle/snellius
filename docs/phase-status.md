@@ -87,6 +87,7 @@ Waiting on, for the later promotions only: [kgwctl#24](https://github.com/Duncan
 - (P4) Move engine's rule-set fallbacks and the Gateway CRD table behind the pack (D-128, program open question 3)
 
 ## Notes
+- 2026-12-04: kgwctl D-041 (owner): 4c.4 ships the framework on `v0.10.0`; its 004, 023, 024, skew and parity cases move to a later kgwctl sub-phase after our promotion minors. kgwbundle `v0.3.0` (no date) carries kgwctl#24 fields 1, 2, 5 and 6; fields 3 and 4 later. Every ownership promotion (004, 023, 024, proxy 021) needs field 4; 023 and 004 also need field 3. D-158 (step 4, owner to confirm): resource kinds, proxy inventory and CRD metadata never complete in `v0.10.0`.
 - 2026-12-04: implementation steps land as stacked draft PRs (#82 → phase branch, #83 → #82, …), because only the owner merges. Merge them in order; after each squash merge the next PR is rebased onto the phase branch. The phase branch (#80) goes to main after the phase review.
 - 2026-12-04: this file was reset from Phase 8 to the bundle library. Phase 8 closed 2026-11-25 (phases/phase-8/phase-8-complete.md); tags `v0.9.0` (Phase 8), `v0.9.1`, `v0.9.2` (UI round 0.9.2, D-148) and `v0.9.3` exist on main. Decision numbers: main ends at D-149, the Phase 9 branch uses D-139 … D-147, the bundle library uses D-150 … D-157.
 - Bundle library tag order (D-150): `v0.10.0` ships before Phase 9; Phase 9 becomes `v0.11.0` (its design still says `v0.10.0`).
