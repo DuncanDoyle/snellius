@@ -3,6 +3,7 @@ package offline
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -340,7 +341,10 @@ func resolve(d Discovery, descs []kinds.Descriptor, obs []Observation) ([]kinds.
 	for _, desc := range kinds.Dedupe(descs) {
 		gk := objects.GroupKind{Group: desc.Group, Kind: desc.Kind}
 		for _, v := range desc.Versions {
-			gv := d.GroupVersions[schema.GroupVersion{Group: desc.Group, Version: v}.String()]
+			gv, held := d.GroupVersions[schema.GroupVersion{Group: desc.Group, Version: v}.String()]
+			if !held && d.Complete {
+				gv.State = GroupVersionAbsent
+			}
 			if gv.State == GroupVersionServed && slices.ContainsFunc(gv.Resources, func(r Resource) bool { return r.Name == desc.Resource }) {
 				served = append(served, kinds.Served{Descriptor: desc, Version: v})
 				break
@@ -353,8 +357,8 @@ func resolve(d Discovery, descs []kinds.Descriptor, obs []Observation) ([]kinds.
 			break
 		}
 	}
-	if len(d.GroupVersions) == 0 {
-		return served, unknown, kinds.Catalog{} // knows no group
+	if !d.Complete {
+		return served, unknown, kinds.Catalog{} // a partial account proves no group lacks a kind
 	}
 	var gks []schema.GroupKind
 	var groups []string
@@ -371,6 +375,24 @@ func resolve(d Discovery, descs []kinds.Descriptor, obs []Observation) ([]kinds.
 		}
 	}
 	return served, unknown, kinds.NewCatalog(gks, groups)
+}
+
+// discoveryNotes say which kinds discovery left unknown, sorted, and when the
+// reference Catalog knows no group (design §5.5).
+func discoveryNotes(d Discovery, unknown map[objects.GroupKind]bool) []CoverageNote {
+	var out []CoverageNote
+	switch {
+	case len(d.GroupVersions) == 0 && !d.Complete:
+		out = append(out, CoverageNote{Input: "discovery", Reason: "not recorded: every group is unknown"})
+	case !d.Complete:
+		out = append(out, CoverageNote{Input: "discovery", Reason: "not complete: every group is unknown"})
+	}
+	for _, gk := range slices.SortedFunc(maps.Keys(unknown), func(x, y objects.GroupKind) int {
+		return cmp.Or(strings.Compare(x.Group, y.Group), strings.Compare(x.Kind, y.Kind))
+	}) {
+		out = append(out, CoverageNote{Input: "kind " + gk.Group + "/" + gk.Kind, Reason: "discovery unknown: not collected"})
+	}
+	return out
 }
 
 // observedVersion is the version of desc's first observation that names one of
