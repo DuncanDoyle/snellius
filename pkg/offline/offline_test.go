@@ -12,6 +12,8 @@ import (
 
 	"github.com/DuncanDoyle/snellius/internal/comparekey"
 	"github.com/DuncanDoyle/snellius/internal/testutil"
+	"github.com/DuncanDoyle/snellius/pkg/cache"
+	"github.com/DuncanDoyle/snellius/pkg/engine"
 	"github.com/DuncanDoyle/snellius/pkg/health"
 	"github.com/DuncanDoyle/snellius/pkg/objects"
 )
@@ -283,5 +285,41 @@ func TestFixedClockAtCaptureEnd(t *testing.T) {
 	}
 	if !cfg.Clock.Now().Equal(end) || !cfg.Now().Equal(end) {
 		t.Errorf("clock %v, now %v; want %v", cfg.Clock.Now(), cfg.Now(), end)
+	}
+}
+
+// Two Deployments of a complete list that share a UID leave the list not
+// complete: its kind is not readable and the result says why (step 3 re-review #2).
+func TestSharedUIDInvalidatesList(t *testing.T) {
+	a := controller(1, 1)
+	b := testutil.ControllerDeployment("kgw", "b", "cr.kgateway.dev/kgateway-dev/kgateway:v2.4.7", 1, 1)
+	b.UID, b.ResourceVersion = a.UID, "7"
+	in := plain(t, a, true)
+	in.Observations = []Observation{{Object: toU(t, a), List: "deps"}, {Object: toU(t, b), List: "deps"}}
+	in.Lists = []List{{ID: "deps", Kind: deploymentKind, State: Complete}}
+	cfg, asm, err := config(in, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if asm.snap.Access[cache.DeploymentsGVR].OK {
+		t.Error("Deployments readable from a list whose members share a UID")
+	}
+	r := result(in, engine.New(cfg).Compute(), asm)
+	if !slices.ContainsFunc(r.Coverage, func(n CoverageNote) bool { return n.Input == "deps" }) {
+		t.Errorf("coverage %+v; want a note for the list", r.Coverage)
+	}
+}
+
+// The selected Deployment's own ref and UID match, but another object claims
+// the same UID: could not check (step 3 re-review, #1 P3).
+func TestOwnUIDClaimedElsewhereCouldNotCheck(t *testing.T) {
+	a := controller(1, 1)
+	c := toU(t, controller(1, 1))
+	c.SetName("c")
+	c.SetLabels(nil) // fails every selector
+	in := plain(t, a, true)
+	in.Observations = append(in.Observations, Observation{Object: c, Source: "get"})
+	if decided(run(t, in)) {
+		t.Error("005 decided for a Deployment whose UID another object claims")
 	}
 }

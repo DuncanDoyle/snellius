@@ -117,6 +117,14 @@ func assemble(in Input, served []kinds.Served, unknown map[objects.GroupKind]boo
 			}
 		}
 	}
+	// A list with a conflicted member no longer proves its population (review r2 #2).
+	for r := range a.conflicted {
+		for _, o := range byRef[r] {
+			if o.list != nil {
+				o.list.complete = false
+			}
+		}
+	}
 	snap, err := a.snapshot(in, kept, byRef, served, unknown, lists, podSel, depSel, proxySel)
 	if err != nil {
 		return nil, err
