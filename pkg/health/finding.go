@@ -357,6 +357,9 @@ type Finding struct {
 	// generation. It replaces Since for a caller who may not view all of
 	// Evidence, so Since tells that caller nothing about it. Never serialised.
 	ResourceSince *time.Time `json:"-"`
+	// Compare is the comparison key and reason token, set by a branch with
+	// comparison data (bundle library design §8.1); nil for any other. Never serialised.
+	Compare *CompareData `json:"-"`
 	// class is ClassOwn for a finding from package own, else ClassDerived.
 	// Only fromOwn sets it; Class reads it. Never serialised.
 	class Class
@@ -473,6 +476,8 @@ type Input struct {
 	// PolicyInterpreter is the install's pack reading of its own policy kinds (Phase 8 design §8);
 	// nil is PolicyInterpreterFor the checks Evaluate runs.
 	PolicyInterpreter policy.Interpreter
+	// Offline marks an offline run: Evaluate rewrites each check's output to fail closed. Nil is live.
+	Offline *Offline
 }
 
 // ConditionTypes are an implementation's route condition types beyond
@@ -596,4 +601,6 @@ type Report struct {
 	// Next is the earliest time after CollectedAt at which a check's output
 	// may change; zero means none.
 	Next time.Time `json:"-"`
+	// Offline is what an offline run decided per branch; nil for a live run. Never serialised.
+	Offline *OfflineReport `json:"-"`
 }

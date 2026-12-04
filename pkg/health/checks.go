@@ -77,6 +77,8 @@ func accessText(a cache.Access) string {
 		return "access denied"
 	case AvailFailing:
 		return "the watch is failing"
+	case AvailNotCollected:
+		return "not collected"
 	}
 	return "not synced yet"
 }
@@ -209,7 +211,13 @@ func (c controllerCheck) Run(ctx RunContext) ([]Finding, CheckResult) {
 		return nil, NotAvailable(c.Name(), AvailNotObserved, NotForThisController, in.Now)
 	}
 	if f, bad := notReady(d, CodeControllerNotReady, "controller-not-ready", "Controller", in.Install.ID(), in.workloads()); bad {
-		f.Resource = &objects.Ref{Group: "apps", Kind: "Deployment", Namespace: d.Namespace, Name: d.Name}
+		r := controllerRef(d)
+		f.Resource = &r
+		reason := ReasonNotReady
+		if Desired(d) == 0 {
+			reason = ReasonScaledToZero
+		}
+		f.Compare = &CompareData{Key: CompareKey(in.Install.ID(), CodeControllerNotReady, BranchControllerNotReady, r, ""), Reason: reason}
 		if in.Process != nil {
 			addNotReadyFacts(&f, &in.Process.Controller, d.Namespace, d.Status.ReadyReplicas, Desired(d))
 		}
