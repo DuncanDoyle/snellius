@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/DuncanDoyle/snellius/internal/comparekey"
 	"github.com/DuncanDoyle/snellius/pkg/cache"
 	"github.com/DuncanDoyle/snellius/pkg/computed"
 	"github.com/DuncanDoyle/snellius/pkg/ctrllogs"
@@ -442,7 +443,11 @@ func (c rolloutsCheck) Run(ctx RunContext) ([]Finding, CheckResult) {
 			f = processFinding(in, s, CodeRolloutStuck, "rollout-stuck", rolloutMessage, rolloutDetail+fmt.Sprintf(rolloutWaiting, p.Name, p.Waiting),
 				&ProcessEvidence{Pod: p.Name, Waiting: p.Waiting}, p)
 		}
-		if !s.controller {
+		f.branch = comparekey.BranchRolloutProxy
+		if s.controller {
+			f.branch = comparekey.BranchRolloutController
+			f.Compare = &CompareData{Key: comparekey.Key(in.Install.ID(), CodeRolloutStuck, f.branch, ref, ""), Reason: comparekey.ReasonProgressDeadline}
+		} else {
 			addDeployerErrors(ctx, &f, events, logs)
 		}
 		fs = append(fs, f)

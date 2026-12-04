@@ -486,7 +486,7 @@ func (e *Engine) compute() *Published {
 		rep := health.Evaluate(health.Input{Install: res, Owned: owned, Assignment: asg, Snapshot: snap, Served: served, KindsChange: kc, Catalog: cat,
 			FirstSeen: firstSeen, Verify: ver, Now: now, Platform: e.cfg.Platform, ProxyMode: mode,
 			Computed: views[i], Views: e.decode, Process: proc, GatewayAPI: gatewayAPI(r.sel), Rules: r.sel, Conditions: &r.conds,
-			PolicyInterpreter: interp, Offline: e.cfg.Offline}, r.checks, rt)
+			PolicyInterpreter: interp, Offline: offlineFor(e.cfg.Offline, r.hooks.Process)}, r.checks, rt)
 		if !rep.Next.IsZero() {
 			next.add(rep.Next, false) // a grace end or a check's WakeAt
 		}
@@ -581,6 +581,17 @@ func processes(src process.Source, res install.Resolved, owned *install.Owned, s
 	}
 	d.Print = processPrint(d)
 	return d
+}
+
+// offlineFor is off for one install whose process source is src; nil live.
+// Only the built-in process.Kube lets the controller 021 decide (bundle library design §6.3).
+func offlineFor(off *health.Offline, src process.Source) *health.Offline {
+	if off == nil {
+		return nil
+	}
+	o := *off
+	_, o.BuiltInProcess = src.(process.Kube)
+	return &o
 }
 
 // managed is the proxy mode of an install whose pack has none: every proxy is

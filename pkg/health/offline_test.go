@@ -5,6 +5,8 @@ import (
 	"slices"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/DuncanDoyle/snellius/internal/comparekey"
@@ -15,10 +17,26 @@ import (
 func offlineInput(t *testing.T, w *world, identified bool) Input {
 	t.Helper()
 	in := w.input(t)
-	in.Offline = &Offline{Controllers: map[types.UID]objects.Ref{}}
+	in.Offline = &Offline{Controllers: map[types.UID]objects.Ref{}, BuiltInProcess: true}
 	if identified {
 		in.Offline.Controllers[w.ctrl.UID] = controllerRef(w.ctrl)
 	}
+	return in
+}
+
+// key021 is the controller 021 comparison key of w's controller.
+func key021(w *world) string {
+	return comparekey.Key("kgw.kgateway", CodeRolloutStuck, comparekey.BranchRolloutController, controllerRef(w.ctrl), "")
+}
+
+// pastDeadline is a Progressing condition past its progress deadline.
+var pastDeadline = []appsv1.DeploymentCondition{{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse, Reason: "ProgressDeadlineExceeded"}}
+
+// rolloutInput is w offline with the process data process.Kube reads, as the engine gives it.
+func rolloutInput(t *testing.T, w *world) Input {
+	t.Helper()
+	in := processInput(t, w)
+	in.Offline = offlineInput(t, w, true).Offline
 	return in
 }
 
@@ -118,7 +136,7 @@ func TestOfflineMatrixCoversEveryCheck(t *testing.T) {
 	}
 }
 
-// Offline, every branch but 005 reads could not check, including checks that
+// Offline, every branch but 005 and the controller 021 reads could not check, including checks that
 // return OK with no findings live (design §7.1, §13.2).
 func TestOfflineEveryOtherBranchCouldNotCheck(t *testing.T) {
 	w := currentWorld(1, 1)
@@ -152,7 +170,7 @@ func TestOfflineEveryOtherBranchCouldNotCheck(t *testing.T) {
 			decided = append(decided, b.Check+"/"+b.Branch)
 		}
 	}
-	if want := []string{"controller pods/not-ready"}; !slices.Equal(decided, want) {
+	if want := []string{"controller pods/not-ready", "stuck rollouts/controller"}; !slices.Equal(decided, want) {
 		t.Errorf("decided branches %v; want %v", decided, want)
 	}
 	if live.Offline != nil {
@@ -342,5 +360,68 @@ func TestOfflineBranchesSharingACode(t *testing.T) {
 	}
 	if got := []bool{rep.Branches[0].Decided, rep.Branches[1].Decided}; !slices.Equal(got, []bool{true, false}) {
 		t.Errorf("decided %v; want [true false]", got)
+	}
+}
+
+// The controller 021 decides only for an identified controller with current
+// status and the built-in process source; the deadline needs a ready replica (design §7.2, §13.2).
+func TestOfflineRolloutController(t *testing.T) {
+	for _, c := range []struct {
+		name          string
+		ready         int32
+		gen, observed int64
+		identified    bool
+		builtIn       bool
+		decided       bool
+		finding       bool
+	}{
+		{"deadline, one ready, current", 1, 1, 1, true, true, true, true},
+		{"old deadline on stale status", 1, 2, 1, true, true, false, false},
+		{"generation 0", 1, 0, 0, true, true, false, false},
+		{"zero ready", 0, 1, 1, true, true, true, false},
+		{"custom process source", 1, 1, 1, true, false, false, false},
+		{"not identified", 1, 1, 1, false, true, false, false},
+	} {
+		w := currentWorld(2, c.ready)
+		w.ctrl.Generation, w.ctrl.Status.ObservedGeneration, w.ctrl.Status.Conditions = c.gen, c.observed, pastDeadline
+		in := rolloutInput(t, w)
+		in.Offline.BuiltInProcess = c.builtIn
+		if !c.identified {
+			clear(in.Offline.Controllers)
+		}
+		r := Evaluate(in, []Check{rolloutsCheck{}}, Runtime{})
+		if got := slices.Contains(r.Offline.Assessed, key021(w)); got != c.decided || r.Offline.Branches[0].Decided != c.decided {
+			t.Errorf("%s: assessed %v, branches %+v; want decided %v", c.name, r.Offline.Assessed, r.Offline.Branches, c.decided)
+		}
+		var keys []string
+		for _, f := range r.Findings {
+			if f.Compare != nil && f.Compare.Reason == comparekey.ReasonProgressDeadline {
+				keys = append(keys, f.Compare.Key)
+			}
+		}
+		if want := []string{key021(w)}; c.finding != slices.Equal(keys, want) || !c.finding && len(r.Findings) > 0 {
+			t.Errorf("%s: findings %+v; want a 021 finding %v", c.name, r.Findings, c.finding)
+		}
+	}
+}
+
+// A proxy 021 neither withdraws nor joins the controller assessment: it is dropped as could not check.
+func TestOfflineProxyRolloutLeavesControllerAlone(t *testing.T) {
+	w := currentWorld(2, 1)
+	w.ctrl.Status.Conditions = pastDeadline
+	withProxy(w, 1, 1).Status.Conditions = pastDeadline
+	in := rolloutInput(t, w)
+	if live := Evaluate(processInput(t, w), []Check{rolloutsCheck{}}, Runtime{}); len(live.Findings) != 2 {
+		t.Fatalf("live: %+v; want the controller and the proxy 021", live.Findings)
+	}
+	r := Evaluate(in, []Check{rolloutsCheck{}}, Runtime{})
+	if len(r.Findings) != 1 || r.Findings[0].Resource.Kind != "Deployment" || !slices.Equal(r.Offline.Assessed, []string{key021(w)}) {
+		t.Errorf("findings %+v, assessed %v; want the controller 021 only", r.Findings, r.Offline.Assessed)
+	}
+	if got := []bool{r.Offline.Branches[0].Decided, r.Offline.Branches[1].Decided}; !slices.Equal(got, []bool{true, false}) {
+		t.Errorf("decided %v; want [true false]", got)
+	}
+	if c, _ := checkResult(r, rolloutsCheckName); c.OK {
+		t.Errorf("result %+v; want could not check for the proxy branch", c)
 	}
 }
