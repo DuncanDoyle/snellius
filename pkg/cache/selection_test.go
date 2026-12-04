@@ -18,7 +18,7 @@ import (
 
 // TestSelectionMatchesListOptions checks the plain-object selection rule against
 // what the watches' LIST options select, for equality, set-based and multiple selectors.
-// The WATCH calls set the same option through cachefacts.LabelSelector, so LIST stands for both.
+// It runs LIST only; the WATCH calls build their option with the same helper, untested here.
 func TestSelectionMatchesListOptions(t *testing.T) {
 	must := func(s string) labels.Selector {
 		sel, err := labels.Parse(s)
