@@ -6,6 +6,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/DuncanDoyle/snellius/internal/comparekey"
 	"github.com/DuncanDoyle/snellius/pkg/cache"
@@ -140,41 +141,61 @@ func TestDetectorCopyIsNotEvidence(t *testing.T) {
 	}
 }
 
-// Two copies with one UID and resourceVersion but other evidence conflict: whichever
-// copy assembly keeps, 005 and 021 could not check (step 5 re-review P1).
-func TestSameVersionOtherEvidenceConflicts(t *testing.T) {
-	read := stuck(1, 1)
-	two := int32(2)
-	read.Spec.Replicas = &two // 1/2 ready, past its deadline
-	listed := controller(2, 2)
-	listed.Status.Conditions = nil // 2/2 ready, no deadline
-	in := plain(t, read, true)
-	in.Observations = append(in.Observations, Observation{Object: toU(t, listed), Source: "list", List: "deps"})
-	in.Lists = []List{{ID: "deps", Kind: deploymentKind, Namespace: read.Namespace, State: Filtered}}
-	r := run(t, in)
-	if decided(r) || branchState(r, "stuck rollouts", comparekey.BranchRolloutController) != branchCouldNotCheck {
-		t.Errorf("branches %+v; want 005 and 021 could not check", r.Installs[0].Branches)
-	}
+// An independent read and a filtered-list copy with one UID and resourceVersion are one
+// object only when the whole objects are equal, except condition messages and
+// managedFields. Otherwise they conflict, and 005 and 021 could not check, even though
+// assembly keeps the list copy, which here is ready and current (step 5 re-reviews P1).
+func TestSameVersionOtherContentConflicts(t *testing.T) {
 	recs := []Recorded{
-		{Install: "kgw.kgateway", Code: health.CodeControllerNotReady, Key: key005(read), Reason: comparekey.ReasonNotReady, Severity: health.SeverityError, Resource: &ctrlRef},
+		{Install: "kgw.kgateway", Code: health.CodeControllerNotReady, Key: key005(controller(1, 1)), Reason: comparekey.ReasonNotReady, Severity: health.SeverityError, Resource: &ctrlRef},
 		{Install: "kgw.kgateway", Code: health.CodeRolloutStuck, Key: key021(ctrlRef), Reason: comparekey.ReasonProgressDeadline, Severity: health.SeverityWarning, Resource: &ctrlRef},
 	}
-	ds := Compare(recs, r)
-	if len(ds) != len(recs) {
-		t.Errorf("differences %+v; want one per recorded entry", ds)
-	}
-	for _, d := range ds {
-		if d.Class != UndecidedOffline {
-			t.Errorf("recorded %s: %s; want undecided offline", d.Recorded.Code, d.Class)
+	for _, c := range []struct {
+		name    string
+		read    func(d *appsv1.Deployment) // edits the independent read
+		decides bool
+	}{
+		{"status", func(d *appsv1.Deployment) {
+			d.Status.ReadyReplicas, d.Status.Conditions = 0, stuck(1, 1).Status.Conditions
+		}, false},
+		{"labels: only the list copy matches the selector", func(d *appsv1.Deployment) { d.Labels = nil }, false},
+		{"generation", func(d *appsv1.Deployment) { d.Generation = 2 }, false},
+		{"spec", func(d *appsv1.Deployment) { d.Spec.MinReadySeconds = 5 }, false},
+		{"condition message", func(d *appsv1.Deployment) {
+			d.Status.Conditions = []appsv1.DeploymentCondition{{Type: appsv1.DeploymentAvailable, Status: corev1.ConditionTrue, Message: "redacted"}}
+		}, true},
+		{"managedFields", func(d *appsv1.Deployment) {
+			d.ManagedFields = []metav1.ManagedFieldsEntry{{Manager: "other-writer", Operation: metav1.ManagedFieldsOperationUpdate}}
+		}, true},
+	} {
+		listed := controller(1, 1)
+		read := listed.DeepCopy()
+		c.read(read)
+		if c.name == "condition message" {
+			listed.Status.Conditions = slices.Clone(read.Status.Conditions)
+			listed.Status.Conditions[0].Message = "original"
 		}
-	}
-	// A condition message alone may differ: redaction can rewrite it (§5.6).
-	msg := read.DeepCopy()
-	msg.Status.Conditions[0].Message = "redacted"
-	in = plain(t, read, true)
-	in.Observations = append(in.Observations, Observation{Object: toU(t, msg), Source: "get"})
-	if r := run(t, in); !decided(r) || !has021(r) {
-		t.Errorf("message only: %+v; want 005 and 021 decided", r.Installs[0])
+		in := plain(t, read, true)
+		in.Observations = append(in.Observations, Observation{Object: toU(t, listed), Source: "list", List: "deps"})
+		in.Lists = []List{{ID: "deps", Kind: deploymentKind, Namespace: read.Namespace, State: Filtered}}
+		r := run(t, in)
+		st := branchState(r, "stuck rollouts", comparekey.BranchRolloutController)
+		if decided(r) != c.decides || (st == branchDecided) != c.decides {
+			t.Errorf("%s: 005 decided %v, 021 %q; want decided %v", c.name, decided(r), st, c.decides)
+		}
+		want := UndecidedOffline
+		if c.decides {
+			want = ClearedOffline // ready, current and no deadline
+		}
+		ds := Compare(recs, r)
+		if len(ds) != len(recs) {
+			t.Errorf("%s: differences %+v; want one per recorded entry", c.name, ds)
+		}
+		for _, d := range ds {
+			if d.Class != want {
+				t.Errorf("%s: recorded %s: %s; want %s", c.name, d.Recorded.Code, d.Class, want)
+			}
+		}
 	}
 }
 
