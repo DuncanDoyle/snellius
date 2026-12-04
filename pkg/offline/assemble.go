@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	utiljson "k8s.io/apimachinery/pkg/util/json"
 
 	"github.com/DuncanDoyle/snellius/internal/cachefacts"
 	"github.com/DuncanDoyle/snellius/pkg/cache"
@@ -163,13 +164,45 @@ func (a *assembly) close(lists map[string]*listState, byRef map[objects.Ref][]ob
 	}
 }
 
-// sameObject reports whether two observations are one object: their raw objects have
-// the same canonical JSON, which includes UID and resourceVersion (design §5.4). JSON
-// keeps -0 apart from 0, which reflect.DeepEqual does not; an object that does not encode is never the same.
+// sameObject reports whether two normalized observations are one object: the same
+// canonical JSON, which includes UID and resourceVersion (design §5.4).
 func sameObject(x, y *unstructured.Unstructured) bool {
 	bx, ex := json.Marshal(x.Object)
 	by, ey := json.Marshal(y.Object)
 	return ex == nil && ey == nil && bytes.Equal(bx, by)
+}
+
+// normalize returns in with every observation as Kubernetes would read it back from
+// JSON: integers as int64, JSON types only (design §10). in is not changed. An
+// observation that does not round-trip keeps only its raw string UID, so assembly drops it.
+func normalize(in Input) Input {
+	in.Observations = slices.Clone(in.Observations)
+	for i, o := range in.Observations {
+		if u := normalized(o.Object); u != nil {
+			in.Observations[i].Object = u
+		} else if uid := rawUID(o.Object); uid != "" {
+			in.Observations[i].Object = &unstructured.Unstructured{Object: map[string]any{"metadata": map[string]any{"uid": string(uid)}}}
+		} else {
+			in.Observations[i].Object = nil
+		}
+	}
+	return in
+}
+
+// normalized is u read back from its JSON encoding; nil when u does not round-trip.
+func normalized(u *unstructured.Unstructured) *unstructured.Unstructured {
+	if u == nil {
+		return nil
+	}
+	b, err := json.Marshal(u.Object)
+	if err != nil {
+		return nil
+	}
+	var m map[string]any
+	if err := utiljson.Unmarshal(b, &m); err != nil || m == nil {
+		return nil
+	}
+	return &unstructured.Unstructured{Object: m}
 }
 
 // rawUID is u's metadata.uid when it is a string, read without trusting the rest of u.

@@ -179,12 +179,26 @@ func TestSameVersionOtherContentConflicts(t *testing.T) {
 			read["status"].(map[string]any)["conditions"] = []any{}
 			listed["status"].(map[string]any)["conditions"] = nil
 		}, false},
+		// Read back from JSON, as Kubernetes reads it, -0 is int64 0 in both copies: one object.
 		{"0 versus -0 in managedFields", func(*appsv1.Deployment) {}, func(read, listed map[string]any) {
 			entry := func(v float64) []any {
 				return []any{map[string]any{"manager": "w", "operation": "Update", "fieldsType": "FieldsV1", "fieldsV1": map[string]any{"f:x": v}}}
 			}
 			read["metadata"].(map[string]any)["managedFields"] = entry(0)
 			listed["metadata"].(map[string]any)["managedFields"] = entry(math.Copysign(0, -1))
+		}, true},
+		// A nil map and nil both read back as null: one object, decided on the shared evidence.
+		{"map(nil) versus nil conditions", func(*appsv1.Deployment) {}, func(read, listed map[string]any) {
+			read["status"].(map[string]any)["conditions"] = map[string]any(nil)
+			listed["status"].(map[string]any)["conditions"] = nil
+		}, true},
+		// float64 and int64 of one JSON number read back as the same int64, which is
+		// stale like the independent read: could not check.
+		{"float64 versus int64 observedGeneration", func(*appsv1.Deployment) {}, func(read, listed map[string]any) {
+			read["metadata"].(map[string]any)["generation"] = int64(1000000000000000128)
+			listed["metadata"].(map[string]any)["generation"] = int64(1000000000000000128)
+			read["status"].(map[string]any)["observedGeneration"] = int64(1000000000000000100)
+			listed["status"].(map[string]any)["observedGeneration"] = float64(1000000000000000100)
 		}, false},
 	} {
 		listed := controller(1, 1)
@@ -204,6 +218,13 @@ func TestSameVersionOtherContentConflicts(t *testing.T) {
 		if decided(r) != c.decides || (st == branchDecided) != c.decides {
 			t.Errorf("%s: 005 decided %v, 021 %q; want decided %v", c.name, decided(r), st, c.decides)
 		}
+		if c.name == "float64 versus int64 observedGeneration" { // one object, read as stale
+			for _, b := range r.Installs[0].Branches {
+				if b.Branch == comparekey.BranchControllerNotReady && b.Reason != "controller Deployment status not current" {
+					t.Errorf("%s: 005 reason %q; want stale status", c.name, b.Reason)
+				}
+			}
+		}
 		want := UndecidedOffline
 		if c.decides {
 			want = ClearedOffline // ready, current and no deadline
@@ -220,24 +241,29 @@ func TestSameVersionOtherContentConflicts(t *testing.T) {
 	}
 }
 
-// An unusable observation that carries a valid copy's UID conflicts it: here a copy
-// whose metadata.name is a number (step 5 re-review r5 P1).
+// An unusable observation that carries a valid copy's UID conflicts it: a copy whose
+// metadata.name is a number, or one that does not round-trip through JSON (step 5 re-reviews r5, r6).
 func TestDroppedObservationUIDConflicts(t *testing.T) {
 	recs := []Recorded{
 		{Install: "kgw.kgateway", Code: health.CodeControllerNotReady, Key: key005(controller(1, 1)), Reason: comparekey.ReasonNotReady, Severity: health.SeverityError, Resource: &ctrlRef},
 		{Install: "kgw.kgateway", Code: health.CodeRolloutStuck, Key: key021(ctrlRef), Reason: comparekey.ReasonProgressDeadline, Severity: health.SeverityWarning, Resource: &ctrlRef},
 	}
-	in := plain(t, controller(1, 1), true)
-	bad := in.Observations[0].Object.DeepCopy()
-	bad.Object["metadata"].(map[string]any)["name"] = int64(7)
-	in.Observations = append(in.Observations, Observation{Object: bad, Source: "get"})
-	r := run(t, in)
-	if decided(r) || branchState(r, "stuck rollouts", comparekey.BranchRolloutController) != branchCouldNotCheck {
-		t.Errorf("branches %+v; want 005 and 021 could not check", r.Installs[0].Branches)
-	}
-	ds := Compare(recs, r)
-	if len(ds) != len(recs) || ds[0].Class != UndecidedOffline || ds[1].Class != UndecidedOffline {
-		t.Errorf("recorded: %+v; want both undecided offline", ds)
+	for name, edit := range map[string]func(map[string]any){
+		"numeric name":   func(o map[string]any) { o["metadata"].(map[string]any)["name"] = int64(7) },
+		"not JSON (NaN)": func(o map[string]any) { o["spec"].(map[string]any)["x"] = math.NaN() },
+	} {
+		in := plain(t, controller(1, 1), true)
+		bad := in.Observations[0].Object.DeepCopy()
+		edit(bad.Object)
+		in.Observations = append(in.Observations, Observation{Object: bad, Source: "get"})
+		r := run(t, in)
+		if decided(r) || branchState(r, "stuck rollouts", comparekey.BranchRolloutController) != branchCouldNotCheck {
+			t.Errorf("%s: branches %+v; want 005 and 021 could not check", name, r.Installs[0].Branches)
+		}
+		ds := Compare(recs, r)
+		if len(ds) != len(recs) || ds[0].Class != UndecidedOffline || ds[1].Class != UndecidedOffline {
+			t.Errorf("%s: recorded: %+v; want both undecided offline", name, ds)
+		}
 	}
 }
 
