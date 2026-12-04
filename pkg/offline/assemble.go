@@ -1,10 +1,11 @@
 package offline
 
 import (
+	"bytes"
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"maps"
-	"reflect"
 	"slices"
 	"strings"
 
@@ -80,8 +81,12 @@ func assemble(in Input, served []kinds.Served, unknown map[objects.GroupKind]boo
 	}
 	byRef := map[objects.Ref][]observed{}
 	var order []objects.Ref
+	dropped := map[types.UID]bool{} // UIDs of observations dropped as unusable
 	for _, o := range in.Observations {
 		if o.Object == nil || o.Object.GetKind() == "" || o.Object.GetName() == "" {
+			if uid := rawUID(o.Object); uid != "" {
+				dropped[uid] = true
+			}
 			a.notes = append(a.notes, CoverageNote{Input: o.Source, Reason: "observation without a kind or name"})
 			if l := lists[o.List]; l != nil {
 				l.complete = false // a dropped member leaves the list not whole
@@ -104,14 +109,6 @@ func assemble(in Input, served []kinds.Served, unknown map[objects.GroupKind]boo
 				a.conflicted[r] = true
 			}
 		}
-		// A Deployment copy that is not a valid Deployment cannot vouch for one that is.
-		if r.Group == deploymentKind.Group && r.Kind == deploymentKind.Kind {
-			for _, o := range obs {
-				if convert(o.Object, &appsv1.Deployment{}) != nil {
-					a.conflicted[r] = true
-				}
-			}
-		}
 		for _, o := range obs {
 			if uid := o.Object.GetUID(); uid != "" && !slices.Contains(claims[uid], r) {
 				claims[uid] = append(claims[uid], r)
@@ -119,9 +116,10 @@ func assemble(in Input, served []kinds.Served, unknown map[objects.GroupKind]boo
 		}
 		kept = append(kept, keep(obs).Object)
 	}
-	// One UID claimed by two objects conflicts both, before any selector drops one (review #1).
-	for _, refs := range claims {
-		if len(refs) > 1 {
+	// One UID claimed by two objects, or also by an unusable observation, conflicts
+	// every claimant, before any selector drops one (review #1, step 5 re-review r5).
+	for uid, refs := range claims {
+		if len(refs) > 1 || dropped[uid] {
 			for _, r := range refs {
 				a.conflicted[r] = true
 			}
@@ -165,10 +163,23 @@ func (a *assembly) close(lists map[string]*listState, byRef map[objects.Ref][]ob
 	}
 }
 
-// sameObject reports whether two observations are one object: their raw objects
-// are exactly equal, which includes UID and resourceVersion when present (design §5.4).
+// sameObject reports whether two observations are one object: their raw objects have
+// the same canonical JSON, which includes UID and resourceVersion (design §5.4). JSON
+// keeps -0 apart from 0, which reflect.DeepEqual does not; an object that does not encode is never the same.
 func sameObject(x, y *unstructured.Unstructured) bool {
-	return reflect.DeepEqual(x.Object, y.Object)
+	bx, ex := json.Marshal(x.Object)
+	by, ey := json.Marshal(y.Object)
+	return ex == nil && ey == nil && bytes.Equal(bx, by)
+}
+
+// rawUID is u's metadata.uid when it is a string, read without trusting the rest of u.
+func rawUID(u *unstructured.Unstructured) types.UID {
+	if u == nil {
+		return ""
+	}
+	m, _ := u.Object["metadata"].(map[string]any)
+	s, _ := m["uid"].(string)
+	return types.UID(s)
 }
 
 // keep picks the copy assembly keeps: from a list complete for its domain,

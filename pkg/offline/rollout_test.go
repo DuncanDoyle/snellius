@@ -1,13 +1,13 @@
 package offline
 
 import (
+	"math"
 	"slices"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/DuncanDoyle/snellius/internal/comparekey"
 	"github.com/DuncanDoyle/snellius/pkg/cache"
@@ -156,8 +156,8 @@ func TestSameVersionOtherContentConflicts(t *testing.T) {
 	}
 	for _, c := range []struct {
 		name    string
-		read    func(d *appsv1.Deployment)         // edits the independent read
-		raw     func(u *unstructured.Unstructured) // edits its raw object, after conversion
+		read    func(d *appsv1.Deployment)        // edits the independent read
+		raw     func(read, listed map[string]any) // edits both raw objects, after conversion
 		decides bool
 	}{
 		{"exactly equal", func(*appsv1.Deployment) {}, nil, true},
@@ -172,8 +172,19 @@ func TestSameVersionOtherContentConflicts(t *testing.T) {
 		{"managedFields", func(d *appsv1.Deployment) {
 			d.ManagedFields = []metav1.ManagedFieldsEntry{{Manager: "other-writer", Operation: metav1.ManagedFieldsOperationUpdate}}
 		}, nil, false},
-		{"invalid independent copy (managedFields: {})", func(*appsv1.Deployment) {}, func(u *unstructured.Unstructured) {
-			u.Object["metadata"].(map[string]any)["managedFields"] = map[string]any{}
+		{"invalid independent copy (managedFields: {})", func(*appsv1.Deployment) {}, func(read, _ map[string]any) {
+			read["metadata"].(map[string]any)["managedFields"] = map[string]any{}
+		}, false},
+		{"empty versus null conditions", func(*appsv1.Deployment) {}, func(read, listed map[string]any) {
+			read["status"].(map[string]any)["conditions"] = []any{}
+			listed["status"].(map[string]any)["conditions"] = nil
+		}, false},
+		{"0 versus -0 in managedFields", func(*appsv1.Deployment) {}, func(read, listed map[string]any) {
+			entry := func(v float64) []any {
+				return []any{map[string]any{"manager": "w", "operation": "Update", "fieldsType": "FieldsV1", "fieldsV1": map[string]any{"f:x": v}}}
+			}
+			read["metadata"].(map[string]any)["managedFields"] = entry(0)
+			listed["metadata"].(map[string]any)["managedFields"] = entry(math.Copysign(0, -1))
 		}, false},
 	} {
 		listed := controller(1, 1)
@@ -183,10 +194,10 @@ func TestSameVersionOtherContentConflicts(t *testing.T) {
 			listed.Status.Conditions = cond("original")
 		}
 		in := plain(t, read, true)
-		if c.raw != nil {
-			c.raw(in.Observations[0].Object)
-		}
 		in.Observations = append(in.Observations, Observation{Object: toU(t, listed), Source: "list", List: "deps"})
+		if c.raw != nil {
+			c.raw(in.Observations[0].Object.Object, in.Observations[1].Object.Object)
+		}
 		in.Lists = []List{{ID: "deps", Kind: deploymentKind, Namespace: read.Namespace, State: Filtered}}
 		r := run(t, in)
 		st := branchState(r, "stuck rollouts", comparekey.BranchRolloutController)
@@ -209,8 +220,29 @@ func TestSameVersionOtherContentConflicts(t *testing.T) {
 	}
 }
 
+// An unusable observation that carries a valid copy's UID conflicts it: here a copy
+// whose metadata.name is a number (step 5 re-review r5 P1).
+func TestDroppedObservationUIDConflicts(t *testing.T) {
+	recs := []Recorded{
+		{Install: "kgw.kgateway", Code: health.CodeControllerNotReady, Key: key005(controller(1, 1)), Reason: comparekey.ReasonNotReady, Severity: health.SeverityError, Resource: &ctrlRef},
+		{Install: "kgw.kgateway", Code: health.CodeRolloutStuck, Key: key021(ctrlRef), Reason: comparekey.ReasonProgressDeadline, Severity: health.SeverityWarning, Resource: &ctrlRef},
+	}
+	in := plain(t, controller(1, 1), true)
+	bad := in.Observations[0].Object.DeepCopy()
+	bad.Object["metadata"].(map[string]any)["name"] = int64(7)
+	in.Observations = append(in.Observations, Observation{Object: bad, Source: "get"})
+	r := run(t, in)
+	if decided(r) || branchState(r, "stuck rollouts", comparekey.BranchRolloutController) != branchCouldNotCheck {
+		t.Errorf("branches %+v; want 005 and 021 could not check", r.Installs[0].Branches)
+	}
+	ds := Compare(recs, r)
+	if len(ds) != len(recs) || ds[0].Class != UndecidedOffline || ds[1].Class != UndecidedOffline {
+		t.Errorf("recorded: %+v; want both undecided offline", ds)
+	}
+}
+
 // A Deployment copy that does not convert to a Deployment conflicts its object, even
-// when every copy is the same.
+// when every copy is the same: snapshot conversion of the kept copy catches it.
 func TestInvalidDeploymentCopyConflicts(t *testing.T) {
 	in := plain(t, controller(1, 1), true)
 	in.Observations[0].Object.Object["metadata"].(map[string]any)["managedFields"] = map[string]any{}
