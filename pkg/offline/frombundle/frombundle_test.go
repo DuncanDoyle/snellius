@@ -266,6 +266,26 @@ func recorded021(exact bool) offline.Recorded {
 	return r
 }
 
+// A workload list that does not re-encode (`.nan`) still blocks its items' UIDs, so the
+// intact install/ copy cannot decide alone (step 5 re-review r7 P1 b).
+func TestUnencodableWorkloadListBlocksItsUIDs(t *testing.T) {
+	nan := map[string]func(string) string{workloadCopy: replace(`(\n(\s+)replicas: 1\n)`, "${1}${2}x: .nan\n")}
+	in := input(t, rebuild(t, fixture(t, "writer/clean.tar.gz"), nan))
+	if i := slices.IndexFunc(in.Lists, func(l offline.List) bool { return l.ID == workloadCopy }); i < 0 || in.Lists[i].State == offline.Complete {
+		t.Fatalf("workload list %+v; want not complete", in.Lists)
+	}
+	r, ir := runOn(t, in)
+	for _, check := range []string{"controller pods", "stuck rollouts"} {
+		if got := outcome(ir, check); slices.Contains(got, decidedState) {
+			t.Errorf("%s: %v; want could not check", check, got)
+		}
+	}
+	recs := []offline.Recorded{recorded005(true), recorded021(true)}
+	if got := classes(offline.Compare(recs, r)); !slices.Equal(got, []offline.DiffClass{offline.UndecidedOffline, offline.UndecidedOffline}) {
+		t.Errorf("recorded 005 and 021 %v; want undecided offline", got)
+	}
+}
+
 // Stale or unset generations read could not check and do not clear, even when
 // the old status shows every replica ready (design §7.2).
 func TestStaleStatusCouldNotCheck(t *testing.T) {

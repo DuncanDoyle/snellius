@@ -91,6 +91,7 @@ func Input(b *kgwbundle.Bundle) (offline.Input, error) {
 			u, reason := objectAt(b, it.Path, installKinds[parts[1] == "_cluster"], parts[1], strings.TrimSuffix(parts[2], ".yaml"))
 			if reason != "" {
 				in.Notes = append(in.Notes, offline.CoverageNote{Input: it.Path, Reason: reason})
+				in.Observations = append(in.Observations, unusableUIDs(b, it.Path)...)
 				continue
 			}
 			in.Observations = append(in.Observations, observations(b, &in, it.Path, "", []*unstructured.Unstructured{u})...)
@@ -220,8 +221,10 @@ func workloads(b *kgwbundle.Bundle, in *offline.Input, p, ns, file string, whole
 	switch {
 	case reason != "":
 		l.State, l.Reason = stateOf(b, p), reason
+		in.Observations = append(in.Observations, unusableUIDs(b, p)...)
 	case checkItems(objs, gk, ns) != "":
 		l.State, l.Reason, objs = offline.NotCollected, checkItems(objs, gk, ns), nil
+		in.Observations = append(in.Observations, unusableUIDs(b, p)...)
 	case scope.WorkloadNamespacesOmitted > 0:
 		l.State, l.Reason = offline.NotCollected, "workload namespaces cut from the manifest"
 	case scope.WorkloadNamespaces == nil && !whole:
@@ -357,8 +360,9 @@ func resourceLists(b *kgwbundle.Bundle, in *offline.Input, scopes map[schema.Gro
 				reason = servedAt(in.Discovery, scopes, u, ps[3] == "_cluster")
 			}
 			if reason != "" {
-				// A mismatched, undecodable or unproven member is no evidence at all.
+				// A mismatched, undecodable or unproven member is no evidence at all, but its UID still blocks.
 				in.Notes = append(in.Notes, offline.CoverageNote{Input: p, Reason: reason})
+				in.Observations = append(in.Observations, unusableUIDs(b, p)...)
 				continue
 			}
 			in.Observations = append(in.Observations, observations(b, in, p, listOf(ps[3]), []*unstructured.Unstructured{u})...)
@@ -513,6 +517,30 @@ func observations(b *kgwbundle.Bundle, in *offline.Input, p, list string, objs [
 			in.UnreliableMessages[objects.RefOf(u)] = true
 		}
 		out = append(out, offline.Observation{Object: u, Source: p, List: list})
+	}
+	return out
+}
+
+// unusableUIDs are the raw string UIDs of the item at p, one object or a List's items,
+// as observations without a kind or name. Assembly drops them but conflicts every
+// object that claims one of their UIDs (design §5.4), so an unusable item still blocks its UIDs.
+func unusableUIDs(b *kgwbundle.Bundle, p string) []offline.Observation {
+	raw, reason := decodeRaw(b, p)
+	if reason != "" {
+		return nil
+	}
+	m, _ := raw.(map[string]any)
+	objs := []any{m}
+	if its, ok := m["items"].([]any); ok {
+		objs = its
+	}
+	var out []offline.Observation
+	for _, o := range objs {
+		obj, _ := o.(map[string]any)
+		meta, _ := obj["metadata"].(map[string]any)
+		if uid, _ := meta["uid"].(string); uid != "" {
+			out = append(out, offline.Observation{Object: &unstructured.Unstructured{Object: map[string]any{"metadata": map[string]any{"uid": uid}}}, Source: p})
+		}
 	}
 	return out
 }

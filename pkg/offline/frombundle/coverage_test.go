@@ -601,7 +601,8 @@ func TestReviewR1Coverage(t *testing.T) {
 		if got := classes(offline.Compare([]offline.Recorded{recorded005(true)}, r)); !slices.Equal(got, []offline.DiffClass{offline.UndecidedOffline}) {
 			t.Errorf("recorded 005 %v; want undecided offline", got)
 		}
-		if slices.ContainsFunc(in.Observations, func(o offline.Observation) bool { return o.Source == mismatched }) {
+		// Only its UID may remain, as an unusable claim without a kind.
+		if slices.ContainsFunc(in.Observations, func(o offline.Observation) bool { return o.Source == mismatched && o.Object.GetKind() != "" }) {
 			t.Error("the mismatched member observed")
 		}
 	})
