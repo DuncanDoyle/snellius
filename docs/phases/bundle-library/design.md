@@ -382,8 +382,7 @@ Filed 2026-12-04 as [kgwctl#24](https://github.com/DuncanDoyle/kgwctl/issues/24)
 | `writer/proxy-inventory-failed`, `proxy-list-empty` | proxy Pods failed; complete and empty |
 | `writer/reader-role-only`, `identity-changed` | denied captures as notes; the changed Pod's items unusable |
 | `writer/v0.1.1` | format 0: missing inputs `NotCollected`; the Catalog knows no group |
-| `payload/yaml-aliases` | `ok.yaml` HTTPRoute observed; HTTPRoute not complete (`Undecodable`) |
-| `payload/deep-json` | `cluster/version.json` not evaluated; `ok.yaml` observed |
+| `payload/yaml-aliases`, `payload/deep-json` | HTTPRoute not complete; nothing observed: `ok.yaml` has no apiVersion or namespace, so it does not match its path and is no evidence (step 4 review #1); `deep-json`'s `cluster/version.json` not evaluated |
 | `hostile/*` | `kgwbundle.Read` refuses each; pins the module version |
 
 Built cases: one omitted workload namespace; one missing proxy replica record; one unlisted resource member; a workload list with a duplicate UID; a controller Deployment whose `install/` and `workloads/` copies differ; a Deployment only in `install/` for a namespace whose `workloads/` list is complete; two Namespace files with equal names and different labels (conflicted); two with equal names and labels (one object); an `events.yaml` whose Events were all older than `Window.Since`, so the list is empty and `Filtered` with `Since` set, never `Complete`; an `events.yaml` with a wrong-kind item, and one with a duplicate UID, each `NotCollected` with no item kept; a `denied` events record, which reads `Denied`, not `NotCollected`.

@@ -16,7 +16,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/DuncanDoyle/snellius/pkg/cache"
-	"github.com/DuncanDoyle/snellius/pkg/kinds"
 	"github.com/DuncanDoyle/snellius/pkg/objects"
 	"github.com/DuncanDoyle/snellius/pkg/offline"
 )
@@ -68,7 +67,8 @@ func Input(b *kgwbundle.Bundle) (offline.Input, error) {
 	for _, e := range m.Excluded {
 		in.Excluded = append(in.Excluded, offline.Exclusion{Kind: groupKind(e.Kind), Reason: e.Reason, Count: e.Count})
 	}
-	in.Discovery = discovery(b, &in)
+	var namespaced map[objects.GroupKind]bool
+	in.Discovery, namespaced = discovery(b, &in)
 	nsFiles := map[string]bool{}
 	seen := map[string]bool{}
 	skipped := map[string]bool{}
@@ -91,8 +91,8 @@ func Input(b *kgwbundle.Bundle) (offline.Input, error) {
 				continue
 			}
 			in.Observations = append(in.Observations, observations(b, &in, it.Path, "", []*unstructured.Unstructured{u})...)
-		case it.Path == kgwbundle.ServedPath:
-			// read by discovery
+		case it.Path == kgwbundle.ServedPath || it.Path == kgwbundle.CRDsPath:
+			// read by discovery and crdList
 		case parts[0] == "cluster":
 			in.Notes = append(in.Notes, offline.CoverageNote{Input: it.Path, Reason: notEvaluated})
 		default:
@@ -105,9 +105,9 @@ func Input(b *kgwbundle.Bundle) (offline.Input, error) {
 			}
 		}
 	}
-	resourceLists(b, &in, whole)
+	resourceLists(b, &in, whole, namespaced)
 	namespaceLists(&in, m.Scope, nsFiles)
-	in.Lists = append(in.Lists, proxyList(b))
+	in.Lists = append(in.Lists, proxyList(b), crdList(b))
 	for _, p := range b.Unlisted() {
 		in.Notes = append(in.Notes, offline.CoverageNote{Input: p, Reason: "member without a record: not evidence"})
 	}
@@ -138,42 +138,37 @@ func wholeManifest(b *kgwbundle.Bundle) (bool, string) {
 	return true, ""
 }
 
-// discovery reads served.json (design §5.5). A failure names its group version
-// unknown; an unattributed failure, an unusable file or format 0 leaves every
-// group version unknown. Built-in group versions it does not list are absent.
-func discovery(b *kgwbundle.Bundle, in *offline.Input) offline.Discovery {
+// discovery reads served.json (design §5.5), and whether each served kind is
+// namespaced. A failure names its group version unknown; an unattributed
+// failure, an unusable file or format 0 leaves every group version unknown.
+// Otherwise discovery is complete: a group version it omits is absent.
+func discovery(b *kgwbundle.Bundle, in *offline.Input) (offline.Discovery, map[objects.GroupKind]bool) {
 	if len(b.Missing()) > 0 {
-		return offline.Discovery{}
+		return offline.Discovery{}, nil
 	}
 	s, _, reason := kgwbundle.DecodeServed(b)
 	if reason != "" {
 		in.Notes = append(in.Notes, offline.CoverageNote{Input: kgwbundle.ServedPath, Reason: string(reason)})
-		return offline.Discovery{}
+		return offline.Discovery{}, nil
 	}
 	gvs := map[string]offline.GroupVersion{}
+	namespaced := map[objects.GroupKind]bool{}
 	for _, r := range s.Resources {
 		key := schema.GroupVersion{Group: r.Group, Version: r.Version}.String()
 		gv := gvs[key]
 		gv.State, gv.Resources = offline.GroupVersionServed, append(gv.Resources, offline.Resource{Name: r.Resource, Kind: r.Kind})
 		gvs[key] = gv
+		namespaced[objects.GroupKind{Group: r.Group, Kind: r.Kind}] = r.Namespaced
 	}
 	for _, f := range s.Failures {
 		key := schema.GroupVersion{Group: f.Group, Version: f.Version}.String()
 		in.Notes = append(in.Notes, offline.CoverageNote{Input: "discovery " + cmpReason(key, "(unattributed)"), Reason: string(f.Status) + ": " + f.Reason})
 		if f.Version == "" {
-			return offline.Discovery{}
+			return offline.Discovery{}, nil
 		}
 		gvs[key] = offline.GroupVersion{State: offline.GroupVersionUnknown}
 	}
-	// Only built-in group versions are known absent; a pack's other ones stay unknown (our call).
-	for _, d := range kinds.Upstream() {
-		for _, v := range d.Versions {
-			if key := (schema.GroupVersion{Group: d.Group, Version: v}).String(); gvs[key].State == "" {
-				gvs[key] = offline.GroupVersion{State: offline.GroupVersionAbsent}
-			}
-		}
-	}
-	return offline.Discovery{GroupVersions: gvs}
+	return offline.Discovery{GroupVersions: gvs, Complete: true}, namespaced
 }
 
 // workloads adds one workload file of namespace ns: a list of its kind, the
@@ -276,7 +271,7 @@ func namespaceLists(in *offline.Input, scope kgwbundle.Scope, present map[string
 // usable objects. A kind is complete only when the manifest is whole, the
 // resources collector is ok, no record at or above the kind is not ok, and
 // every record of the kind holds the object its path names (design §5.3).
-func resourceLists(b *kgwbundle.Bundle, in *offline.Input, whole bool) {
+func resourceLists(b *kgwbundle.Bundle, in *offline.Input, whole bool, namespaced map[objects.GroupKind]bool) {
 	m := b.Manifest()
 	paths := map[string][]string{}
 	var order []string
@@ -301,57 +296,88 @@ func resourceLists(b *kgwbundle.Bundle, in *offline.Input, whole bool) {
 	collectorOK := slices.ContainsFunc(m.Collectors, func(c kgwbundle.CollectorEntry) bool {
 		return c.Name == "resources" && c.Status == kgwbundle.CollectorOK
 	})
+	// Under -n the writer requests the bound and each install namespace on its own.
+	var requested []string
+	if s := m.Scope; s.Namespace != "" {
+		requested = append(requested, s.Namespace)
+		for _, i := range s.Installs {
+			requested = append(requested, i.Namespace)
+		}
+	}
+	// An overflow entry may hold any kind's exclusions (our call).
+	overflow := slices.ContainsFunc(in.Excluded, func(e offline.Exclusion) bool { return e.Kind == objects.GroupKind{Kind: "other"} && e.Count > 0 })
 	for _, dir := range order {
 		parts := strings.Split(dir, "/")
 		gk := groupKind(parts[1] + "/" + parts[2])
-		l := offline.List{ID: dir, Kind: gk, Namespace: in.ResourceBound, State: offline.Complete}
-		var obs []offline.Observation
-		scopes := map[bool]bool{}
-		for _, p := range paths[dir] {
-			ps := strings.Split(p, "/")
-			scopes[ps[3] == "_cluster"] = true
-			objs, reason := decode(b, p)
-			switch {
-			case reason != "":
-				l = notComplete(l, stateOf(b, p), p+": "+reason)
-			case len(objs) != 1:
-				l = notComplete(l, offline.NotCollected, p+": not one object")
-			case objects.RefOf(objs[0]) != refAt(gk, ps[3], strings.TrimSuffix(ps[4], ".yaml")):
-				// A usable object that does not match its path is still a read, but proves no population (our call).
-				l = notComplete(l, offline.NotCollected, p+": object does not match its path")
-				obs = append(obs, observations(b, in, p, "", objs)...)
-			default:
-				obs = append(obs, observations(b, in, p, l.ID, objs)...)
-			}
-		}
-		if scopes[true] {
-			l.Namespace = "" // a cluster-scoped kind is read cluster-wide
-		}
+		isNamespaced, known := namespaced[gk]
+		// What holds for every list of the kind.
+		kind := offline.List{State: offline.Complete}
 		above := slices.DeleteFunc(slices.Clone(notOK), func(it kgwbundle.Item) bool {
-			return it.Path != "resources" && it.Path != "resources/"+parts[1] && it.Path != dir && !strings.HasPrefix(it.Path, dir+"/")
+			return it.Path != "resources" && it.Path != "resources/"+parts[1] && it.Path != dir
 		})
 		switch {
-		case l.State != offline.Complete:
 		case !whole:
-			l.State, l.Reason = offline.NotCollected, "the manifest is not whole"
+			kind.State, kind.Reason = offline.NotCollected, "the manifest is not whole"
 		case !collectorOK:
-			l.State, l.Reason = offline.NotCollected, "the resources collector is not ok"
+			kind.State, kind.Reason = offline.NotCollected, "the resources collector is not ok"
 		case len(above) > 0:
-			l.State, l.Reason = statusState(above), above[0].Path+": "+string(above[0].Status)
-		case len(scopes) > 1:
-			l.State, l.Reason = offline.NotCollected, "objects disagree on scope"
-		case slices.ContainsFunc(b.Unlisted(), func(p string) bool { return strings.HasPrefix(p, dir+"/") }):
-			l.State, l.Reason = offline.NotCollected, "a member has no record"
-		case slices.ContainsFunc(in.Excluded, func(e offline.Exclusion) bool { return e.Kind == gk && e.Count > 0 }):
-			l.State, l.Reason = offline.Filtered, "objects excluded on purpose"
+			kind.State, kind.Reason = statusState(above), above[0].Path+": "+string(above[0].Status)
+		case !known:
+			kind.State, kind.Reason = offline.NotCollected, "discovery does not say whether the kind is namespaced"
+		case overflow || slices.ContainsFunc(in.Excluded, func(e offline.Exclusion) bool { return e.Kind == gk && e.Count > 0 }):
+			kind.State, kind.Reason = offline.Filtered, "objects excluded on purpose"
 		}
-		in.Lists = append(in.Lists, l)
+		// One list per domain: cluster-wide, or each requested namespace under -n.
+		lists := map[string]*offline.List{}
+		var ids []string
+		var obs []offline.Observation
+		for _, p := range paths[dir] {
+			ps := strings.Split(p, "/")
+			id, domain := dir, ""
+			if isNamespaced && requested != nil && ps[3] != "_cluster" {
+				id, domain = dir+"/"+ps[3], ps[3]
+			}
+			l := lists[id]
+			if l == nil {
+				l = &offline.List{ID: id, Kind: gk, Namespace: domain, State: offline.Complete}
+				lists[id] = l
+				ids = append(ids, id)
+			}
+			u, reason := objectAt(b, p, gk, ps[3], strings.TrimSuffix(ps[4], ".yaml"))
+			switch {
+			case reason != "":
+				// A mismatched or undecodable member is no evidence at all.
+				*l = notComplete(*l, stateOf(b, p), p+": "+reason)
+				continue
+			case known && (ps[3] == "_cluster") == isNamespaced:
+				*l = notComplete(*l, offline.NotCollected, p+": scope does not match discovery")
+				continue
+			case slices.ContainsFunc(b.Records(p), func(r kgwbundle.Record) bool { return !r.Committed }):
+				*l = notComplete(*l, stateOf(b, p), p+": a record of the member is not usable")
+			case domain != "" && !slices.Contains(requested, domain):
+				*l = notComplete(*l, offline.NotCollected, "namespace not requested")
+			}
+			obs = append(obs, observations(b, in, p, id, []*unstructured.Unstructured{u})...)
+		}
+		for _, id := range ids {
+			l := notComplete(*lists[id], kind.State, kind.Reason)
+			below := slices.ContainsFunc(notOK, func(it kgwbundle.Item) bool { return strings.HasPrefix(it.Path, id+"/") })
+			switch {
+			case l.State != offline.Complete:
+			case below:
+				l.State, l.Reason = offline.NotCollected, "a record below the kind is not ok"
+			case slices.ContainsFunc(b.Unlisted(), func(p string) bool { return strings.HasPrefix(p, id+"/") }):
+				l.State, l.Reason = offline.NotCollected, "a member has no record"
+			}
+			in.Lists = append(in.Lists, l)
+		}
 		in.Observations = append(in.Observations, obs...)
 	}
 }
 
 // proxyList reconciles the proxy inventory (design §5.3): complete only when it
-// is valid and ok, and lists every replica it counted, each with a record.
+// is valid and ok, its own record is not failed or denied, and it lists every
+// replica of its domain it counted, each with a record of its own directory.
 // Its domain is the inventory's own: the -n namespace, or the cluster.
 func proxyList(b *kgwbundle.Bundle) offline.List {
 	m := b.Manifest()
@@ -359,14 +385,23 @@ func proxyList(b *kgwbundle.Bundle) offline.List {
 	if l.Namespace != "" {
 		l.ID += "/" + l.Namespace
 	}
-	sources := map[kgwbundle.Source]bool{}
-	for _, it := range m.Items {
-		sources[kgwbundle.Source{Namespace: it.Source.Namespace, Pod: it.Source.Pod, UID: it.Source.UID}] = true
-	}
 	var proxies []kgwbundle.Replica
 	for _, r := range m.Replicas {
-		if r.Role == "proxy" {
+		if r.Role == "proxy" && (l.Namespace == "" || r.Namespace == l.Namespace) {
 			proxies = append(proxies, r)
+		}
+	}
+	// recorded: an item under the replica's own directory whose source is that replica.
+	recorded := func(r kgwbundle.Replica) bool {
+		return slices.ContainsFunc(m.Items, func(it kgwbundle.Item) bool {
+			s := it.Source
+			return strings.HasPrefix(it.Path, "proxies/"+r.Namespace+"/"+r.Pod+"/") && s.Namespace == r.Namespace && s.Pod == r.Pod && s.UID == r.UID && r.UID != ""
+		})
+	}
+	var own []kgwbundle.Item
+	for _, r := range b.Records(l.ID) {
+		if r.Status != kgwbundle.ItemOK {
+			own = append(own, r.Item)
 		}
 	}
 	pi := m.ProxyInventory
@@ -375,14 +410,28 @@ func proxyList(b *kgwbundle.Bundle) offline.List {
 		l.Reason = "no valid proxy inventory"
 	case pi.Status != kgwbundle.ItemOK:
 		l.State, l.Reason = statusState([]kgwbundle.Item{{Status: pi.Status}}), "proxy Pod list "+string(pi.Status)
+	case len(own) > 0:
+		l.State, l.Reason = statusState(own), "the proxy Pod list record is "+string(own[0].Status)
 	case *pi.Replicas != len(proxies):
 		l.Reason = fmt.Sprintf("%d proxy replicas counted, %d listed", *pi.Replicas, len(proxies))
-	case slices.ContainsFunc(proxies, func(r kgwbundle.Replica) bool {
-		return !sources[kgwbundle.Source{Namespace: r.Namespace, Pod: r.Pod, UID: r.UID}]
-	}):
+	case slices.ContainsFunc(proxies, func(r kgwbundle.Replica) bool { return !recorded(r) }):
 		l.Reason = "a proxy replica has no records"
 	default:
 		l.State = offline.Complete
+	}
+	return l
+}
+
+// crdList is the Gateway API CRD metadata's coverage (design §5.3): complete
+// when crds.json is usable and no CRD has a clipped annotation. It holds no observations.
+func crdList(b *kgwbundle.Bundle) offline.List {
+	l := offline.List{ID: kgwbundle.CRDsPath, Kind: objects.GroupKind{Group: "apiextensions.k8s.io", Kind: "CustomResourceDefinition"}, State: offline.Complete}
+	c, _, reason := kgwbundle.DecodeCRDs(b)
+	switch {
+	case reason != "":
+		l.State, l.Reason = stateOf(b, kgwbundle.CRDsPath), string(reason)
+	case slices.ContainsFunc(c.CRDs, func(d kgwbundle.CRD) bool { return len(d.ClippedAnnotations) > 0 }):
+		l.State, l.Reason = offline.NotCollected, "a CRD annotation was clipped"
 	}
 	return l
 }
