@@ -53,15 +53,50 @@ func fixture(t *testing.T, name string) []byte {
 // rewritten, and the manifest's recorded sizes updated to match.
 func rebuild(t *testing.T, archive []byte, edits map[string]func(string) string, manifest ...func(map[string]any)) []byte {
 	t.Helper()
+	return transform(t, archive, func(rel string, data []byte) (string, []byte) {
+		edit := edits[rel]
+		if edit == nil {
+			return rel, data
+		}
+		after := edit(string(data))
+		if after == string(data) {
+			t.Fatalf("edit of %s changed nothing", rel)
+		}
+		return rel, []byte(after)
+	}, manifest...)
+}
+
+// renamed returns archive with the member at from moved to to, in the archive and the manifest.
+func renamed(t *testing.T, archive []byte, from, to string) []byte {
+	t.Helper()
+	move := func(item map[string]any) {
+		for _, it := range item["items"].([]any) {
+			if m := it.(map[string]any); m["path"] == from {
+				m["path"] = to
+			}
+		}
+	}
+	return transform(t, archive, func(rel string, data []byte) (string, []byte) {
+		if rel == from {
+			return to, data
+		}
+		return rel, data
+	}, move)
+}
+
+// transform rewrites each member through member, applies manifest to the
+// manifest item, and records the new sizes of changed members.
+func transform(t *testing.T, archive []byte, member func(rel string, data []byte) (string, []byte), manifest ...func(map[string]any)) []byte {
+	t.Helper()
 	zr, err := gzip.NewReader(bytes.NewReader(archive))
 	if err != nil {
 		t.Fatal(err)
 	}
-	type member struct {
+	type entry struct {
 		hdr  *tar.Header
 		data []byte
 	}
-	var ms []member
+	var ms []entry
 	sizes := map[string]int{}
 	tr := tar.NewReader(zr)
 	for {
@@ -76,16 +111,12 @@ func rebuild(t *testing.T, archive []byte, edits map[string]func(string) string,
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, rel, _ := strings.Cut(h.Name, "/")
-		if edit := edits[rel]; edit != nil {
-			if after := edit(string(data)); after != string(data) {
-				data = []byte(after)
-				sizes[rel] = len(data)
-			} else {
-				t.Fatalf("edit of %s changed nothing", rel)
-			}
+		root, rel, _ := strings.Cut(h.Name, "/")
+		if to, after := member(rel, data); to != rel || !bytes.Equal(after, data) {
+			h.Name, data = root+"/"+to, after
+			sizes[to] = len(data)
 		}
-		ms = append(ms, member{h, data})
+		ms = append(ms, entry{h, data})
 	}
 	for i, m := range ms {
 		if _, rel, _ := strings.Cut(m.hdr.Name, "/"); rel == kgwbundle.ManifestFile {
@@ -366,5 +397,62 @@ func TestInstallsOmittedStillDecides(t *testing.T) {
 	}
 	if !slices.ContainsFunc(r.Coverage, func(n offline.CoverageNote) bool { return n.Input == "installs" }) {
 		t.Errorf("coverage %+v; want a note that other installs may exist", r.Coverage)
+	}
+}
+
+// P3 cases of the step 3 re-review: a ready controller under another install/
+// filename cannot clear 005; items: null is not a List; record status only
+// decides for an unusable member; Events say they are not evaluated yet.
+func TestReviewR2Coverage(t *testing.T) {
+	clean := fixture(t, "writer/clean.tar.gz")
+	noWorkload := map[string]func(string) string{workloadCopy: replace(`(\n\s+)namespace: kgateway-system\n`, "${1}namespace: other\n")}
+	r, err := offline.Run(context.Background(), input(t, renamed(t, rebuild(t, clean, noWorkload), installCopy, "install/kgateway-system/other.yaml")), offline.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ir := range r.Installs {
+		if slices.Contains(outcome(ir, "controller pods"), decidedState) {
+			t.Errorf("wrong filename: %s 005 decided", ir.Install)
+		}
+	}
+	if got := classes(offline.Compare([]offline.Recorded{recorded005(true)}, r)); !slices.Equal(got, []offline.DiffClass{offline.UndecidedOffline}) {
+		t.Errorf("wrong filename: recorded 005 %v; want undecided offline", got)
+	}
+
+	list := func(in offline.Input, id string) offline.List {
+		i := slices.IndexFunc(in.Lists, func(l offline.List) bool { return l.ID == id })
+		if i < 0 {
+			t.Fatalf("no list %s", id)
+		}
+		return in.Lists[i]
+	}
+	nullItems := map[string]func(string) string{workloadCopy: func(string) string { return "apiVersion: v1\nitems: null\nkind: List\nmetadata: {}\n" }}
+	if l := list(input(t, rebuild(t, clean, nullItems)), workloadCopy); l.State == offline.Complete {
+		t.Errorf("items: null: %+v; want not complete", l)
+	}
+
+	records := func(statuses ...string) func(map[string]any) {
+		return func(item map[string]any) {
+			items := item["items"].([]any)
+			for _, it := range items {
+				if m := it.(map[string]any); m["path"] == workloadCopy && statuses[0] != "" {
+					m["status"] = statuses[0]
+				}
+			}
+			for _, st := range statuses[1:] {
+				items = append(items, map[string]any{"path": workloadCopy, "status": st, "reason": st})
+			}
+			item["items"] = items
+		}
+	}
+	if l := list(input(t, rebuild(t, clean, nil, records("", "dropped"))), workloadCopy); l.State != offline.Complete {
+		t.Errorf("committed plus dropped: %+v; want complete", l)
+	}
+	if l := list(input(t, rebuild(t, clean, nil, records("denied", "failed"))), workloadCopy); l.State != offline.Denied {
+		t.Errorf("denied and failed: %+v; want denied", l)
+	}
+
+	if l := list(input(t, clean), "workloads/default/events.yaml"); l.State != offline.NotCollected || l.Reason != "not evaluated yet" {
+		t.Errorf("events: %+v; want not collected, not evaluated yet", l)
 	}
 }
