@@ -241,8 +241,10 @@ func typedFor(gk objects.GroupKind) any {
 }
 
 // typedIdentity reports whether u, of a kind assembly converts, survives raw → typed
-// → raw: every value it holds reads back unchanged. This rejects what the typed form
-// would change or drop, such as an int32 field holding 4294967297, or an unknown field.
+// → raw: every value at a path the typed schema knows reads back unchanged. This
+// rejects a changed known value, such as an int32 field holding 4294967297 or
+// 4294967296 (read as 0). Paths the schema does not know are ignored, so an object
+// from a newer cluster stays usable.
 func typedIdentity(u *unstructured.Unstructured) bool {
 	r := objects.RefOf(u)
 	t := typedFor(objects.GroupKind{Group: r.Group, Kind: r.Kind})
@@ -253,11 +255,90 @@ func typedIdentity(u *unstructured.Unstructured) bool {
 		return false
 	}
 	back, err := runtime.DefaultUnstructuredConverter.ToUnstructured(t)
-	return err == nil && within(u.Object, back)
+	return err == nil && knownWithin(u.Object, back, reflect.TypeOf(t))
+}
+
+var (
+	marshalerType   = reflect.TypeFor[json.Marshaler]()
+	unmarshalerType = reflect.TypeFor[json.Unmarshaler]()
+)
+
+// knownWithin reports whether every value of raw at a path that type t knows is in
+// back unchanged (within). A type with its own JSON form, such as a time or a
+// quantity, is compared whole; a field t does not know is skipped.
+func knownWithin(raw, back any, t reflect.Type) bool {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t.Implements(marshalerType) || reflect.PointerTo(t).Implements(unmarshalerType) {
+		return within(raw, back)
+	}
+	switch t.Kind() {
+	case reflect.Struct, reflect.Map:
+		rm, ok := raw.(map[string]any)
+		if !ok {
+			return within(raw, back)
+		}
+		bm, _ := back.(map[string]any)
+		for k, v := range rm {
+			var ft reflect.Type
+			known := true
+			if t.Kind() == reflect.Struct {
+				ft, known = jsonField(t, k)
+			} else {
+				ft = t.Elem() // a map's values
+			}
+			if known && !knownWithin(v, bm[k], ft) {
+				return false
+			}
+		}
+		return true
+	case reflect.Slice:
+		rs, ok := raw.([]any)
+		if !ok || t.Elem().Kind() == reflect.Uint8 {
+			return within(raw, back)
+		}
+		bs, _ := back.([]any)
+		if len(rs) != 0 && len(rs) != len(bs) {
+			return false
+		}
+		for i := range rs {
+			if !knownWithin(rs[i], bs[i], t.Elem()) {
+				return false
+			}
+		}
+		return true
+	}
+	return within(raw, back)
+}
+
+// jsonField is the type of struct t's field named name in JSON, looking through
+// inlined embedded structs; false when t has no such field.
+func jsonField(t reflect.Type, name string) (reflect.Type, bool) {
+	for i := range t.NumField() {
+		f := t.Field(i)
+		tag, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		switch {
+		case tag == "-":
+		case tag == "" && f.Anonymous:
+			et := f.Type
+			for et.Kind() == reflect.Pointer {
+				et = et.Elem()
+			}
+			if et.Kind() == reflect.Struct {
+				if ft, ok := jsonField(et, name); ok {
+					return ft, true
+				}
+			}
+		case tag == name, tag == "" && f.Name == name:
+			return f.Type, true
+		}
+	}
+	return nil, false
 }
 
 // within reports whether every value of x is in y unchanged. null, [], {}, 0, false and
-// "" count as absent, because the typed form omits them; y may add fields, such as defaults.
+// "" count as absent, because the typed form cannot tell them from absence; y may hold more.
 func within(x, y any) bool {
 	switch xv := x.(type) {
 	case nil:

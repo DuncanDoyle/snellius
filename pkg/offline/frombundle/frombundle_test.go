@@ -266,6 +266,23 @@ func recorded021(exact bool) offline.Recorded {
 	return r
 }
 
+// A field the typed schema does not know, such as a newer cluster's status field, is
+// ignored: with it in both copies, writer/clean still decides 005 and 021 and clears them.
+func TestUnknownFieldStillDecides(t *testing.T) {
+	extra := both(replace(`(\n(\s+)readyReplicas: 1\n)`, "${1}${2}futureField: 3\n"))
+	r, ir := runOn(t, input(t, rebuild(t, fixture(t, "writer/clean.tar.gz"), extra)))
+	if got := outcome(ir, "controller pods"); !slices.Equal(got, []string{decidedState}) {
+		t.Errorf("005: %v; want decided", got)
+	}
+	if got := outcome(ir, "stuck rollouts"); !slices.Contains(got, decidedState) {
+		t.Errorf("021: %v; want the controller branch decided", got)
+	}
+	recs := []offline.Recorded{recorded005(true), recorded021(true)}
+	if got := classes(offline.Compare(recs, r)); !slices.Equal(got, []offline.DiffClass{offline.ClearedOffline, offline.ClearedOffline}) {
+		t.Errorf("recorded 005 and 021 %v; want both cleared", got)
+	}
+}
+
 // Members that are not usable evidence still block their UIDs, so no copy decides alone:
 // a list that does not re-encode, a value that does not read back as itself at the
 // first decode, and a value the typed form would narrow (step 5 re-review r7, Q8 review).
