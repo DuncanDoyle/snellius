@@ -315,7 +315,7 @@ func TestOfflineControllerMustBeTheCapturedCopy(t *testing.T) {
 	for name, edit := range map[string]func(d *appsv1.Deployment){
 		"same":                func(*appsv1.Deployment) {},
 		"resourceVersion":     func(d *appsv1.Deployment) { d.ResourceVersion = "other" },
-		"generation":          func(d *appsv1.Deployment) { d.Generation, d.Status.ObservedGeneration = 2, 2 },
+		"generation":          func(d *appsv1.Deployment) { d.Generation = 2 }, // the status stays equal
 		"replicas":            func(d *appsv1.Deployment) { n := int32(5); d.Spec.Replicas = &n },
 		"deadline dropped":    func(d *appsv1.Deployment) { d.Status.Conditions = nil },
 		"observed generation": func(d *appsv1.Deployment) { d.Status.ObservedGeneration = 0 },
