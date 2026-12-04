@@ -1898,7 +1898,7 @@ Measured on the reference machine, 5 runs per world:
 **Consequences:** The roadmap's MCP milestone lists the remote MCP on Snellius as its public form. Points 1, 3 and 4 of D-089 stand.
 
 ## D-150 — E16 ships first as a library-only minor, `v0.10.0` (2026-12-04, bundle library design)
-**Status:** proposed (owner, 2026-11-29: a library-only minor before the bundle-mode UI; the tag is our call)
+**Status:** accepted (owner, 2026-12-04, with design r8 and the plan) (owner, 2026-11-29: a library-only minor before the bundle-mode UI; owner 2026-12-04: `v0.10.0`, Phase 9 becomes `v0.11.0`)
 
 **Context:** kgwctl Phase 4c.4 needs the Snellius engine to run once on a support bundle (edge E16, snellius#74). The owner wants the library before bundle mode, which comes after Phase 9. kgwctl's design guessed `v0.11.0`, assuming Phase 9 ships first. The Phase 9 design, not yet approved, names `v0.10.0`.
 
@@ -1909,7 +1909,7 @@ Measured on the reference machine, 5 runs per world:
 **Consequences:** Phase 9 ships as `v0.11.0`; its design's "Ships as" line changes when it is approved. The exported contract is listed in design §14.
 
 ## D-151 — Shared snapshot transforms; private offline assembly; one kgwbundle importer (2026-12-04, bundle library design r2)
-**Status:** proposed; amended in r2 after `phases/bundle-library/reviews/design-codex.md` #9
+**Status:** accepted (owner, 2026-12-04, with design r8 and the plan); amended in r2 after `phases/bundle-library/reviews/design-codex.md` #9
 
 **Context:** An offline run needs the same snapshot facts a live one-shot gives: Pod and Deployment selection, Service, EndpointSlice and Event facts, CRD metadata and fingerprint. Those transforms are unexported in `pkg/cache`. r1 exported `cache.Assemble`, whose contract is not settled and which no consumer needs. `ListOnce` returns transformed facts, so a plain-input caller cannot build its input from it.
 
@@ -1920,7 +1920,7 @@ Measured on the reference machine, 5 runs per world:
 **Consequences:** The transform move keeps the existing cache tests and fingerprints unchanged. A boundary test keeps kgwbundle in `frombundle` and client-go clients out of `pkg/offline`. A plain-input caller lists raw objects itself. (r8) `v0.10.0` has no overlay support; overlays come with kgwctl Phase 5 as an additive API change with their own design note (design §10).
 
 ## D-152 — Positive evidence kept; absence only from proven-complete listing domains (2026-12-04, bundle library design r2)
-**Status:** proposed; amended in r2 after review #3, #4, #10, #11
+**Status:** accepted (owner, 2026-12-04, with design r8 and the plan); amended in r2 after review #3, #4, #10, #11
 
 **Context:** kgwbundle `v0.2.1` records no list outcome: an empty resource list writes no item, so "no record" can mean "none" or "not listed" (kgwctl Phase 4c design §5.2). kgwctl D-037 and D-040 say missing data never reads as clean. r1 dropped usable objects of incomplete lists, folded three namespace domains into one bound, missed several manifest clipping counters, and replayed failed discovery as "not served".
 
@@ -1941,7 +1941,7 @@ Measured on the reference machine, 5 runs per world:
 **Consequences:** On `v0.2.1` bundles, conclusions over kinds with no objects read "could not check". Design §11 proposes list outcomes to kgwctl.
 
 ## D-153 — One offline run, evaluated in offline mode, with one assessment (2026-12-04, bundle library design r2)
-**Status:** proposed (owner input 2 on snellius#74; kgwctl Phase 4c design §7); amended in r2 after review #5, #7, #8, #9
+**Status:** accepted (owner, 2026-12-04, with design r8 and the plan) (owner input 2 on snellius#74; kgwctl Phase 4c design §7); amended in r2 after review #5, #7, #8, #9
 
 **Context:** Holds and grace periods decide over time; history branches count growth or Event deltas. r1 classified results after `Compute` and exported the raw model, so a renderer could show green where the result said "could not check". r1's four check classes did not describe real branches.
 
@@ -1952,7 +1952,7 @@ Measured on the reference machine, 5 runs per world:
 **Consequences:** A test requires a matrix entry for every registered check and code. Live behaviour does not change.
 
 ## D-154 — Comparison per finding on a comparison key (2026-12-04, bundle library design r2)
-**Status:** proposed (owner input 1 on snellius#74; kgwctl Phase 4c design §7); amended in r2 after review #1, #2
+**Status:** accepted (owner, 2026-12-04, with design r8 and the plan); the owner confirmed that equality compares severity and the reason token, not facts (design §17 question 4) (owner input 1 on snellius#74; kgwctl Phase 4c design §7); amended in r2 after review #1, #2
 
 **Context:** A bundle holds the check report from capture time, in kgwctl's schema. r1 cleared a recorded finding when its check decided as a whole, but one check can decide one branch or subject and not another (KGWUI-024 `withheld` and `released`; KGWUI-023 with a missing route list). Finding IDs rank siblings, so an ID can move to another condition.
 
@@ -1963,7 +1963,7 @@ Measured on the reference machine, 5 runs per world:
 **Consequences:** kgwctl reports should record the comparison key (design §11). Until they do, most recorded findings read undecided.
 
 ## D-155 — No cross-read join in `v0.10.0`; writer fields proposed (2026-12-04, bundle library design r2, amended r4)
-**Status:** proposed; amended in r2 after review #6, #10; in r3 after N4; in r4 after `reviews/design-codex-r3.md` #5
+**Status:** accepted (owner, 2026-12-04, with design r8 and the plan); the §11 request is filed as [kgwctl#24](https://github.com/DuncanDoyle/kgwctl/issues/24); amended in r2 after review #6, #10; in r3 after N4; in r4 after `reviews/design-codex-r3.md` #5
 
 **Context:** Checks join metrics with objects, and routes with Services and EndpointSlices. In `v0.2.1`, `capturedAt` is staging time, not read time, so a bundle gives no defined path to a read window. r2 and r3 tried a tolerance on the capture span and a positive-only KGWUI-024 rule; both still needed an ownership chain and a time mapping the format does not record.
 
@@ -1974,7 +1974,7 @@ Measured on the reference machine, 5 runs per world:
 **Consequences:** KGWUI-024 and every other cross-read branch reads "could not check" until a promotion minor after the writer fields land.
 
 ## D-156 — `walk` observes each informer's access once (2026-12-04, snellius#79)
-**Status:** proposed (kgwctl request); amended in r2 after review #13
+**Status:** accepted (owner, 2026-12-04, with design r8 and the plan) (kgwctl request); amended in r2 after review #13
 
 **Context:** `(*Cache).walk` reads an informer's access for `Access`, then again for `Synced`. An informer that syncs in between gives `Synced` true while its kind still reads loading. kgwctl hit it in CI. Present in `v0.9.0` … `v0.9.3`.
 
@@ -1985,7 +1985,7 @@ Measured on the reference machine, 5 runs per world:
 **Consequences:** Ships in `v0.10.0`. Tests: a flipping `HasSynced`; a scoped or multi-selector input with one denied and one loading informer; list mode with a failed required informer; `Snapshot` and `Fingerprint` each on their own walk.
 
 ## D-157 — `v0.10.0` ships the framework and decides only KGWUI-005 and the controller case of KGWUI-021 (2026-12-04, bundle library design r2, amended r3 and r4)
-**Status:** proposed — recommended by the parent, owner to decide; changes kgwctl 4c.4 acceptance (design §17 question 1). Earlier forms: parent ruling after `reviews/design-codex.md` (r2) and after `reviews/design-codex-r2.md` (r3).
+**Status:** accepted (owner, 2026-12-04: option A of design §17 question 1); changes kgwctl 4c.4 acceptance. Earlier forms: parent ruling after `reviews/design-codex.md` (r2) and after `reviews/design-codex-r2.md` (r3).
 
 **Context:** Three review rounds found P1s in every branch that needs an ownership chain checked at assignment time, a time join across separate reads, or labels that redaction may have rewritten (`reviews/design-codex-r3.md` #1–#6): KGWUI-004, 023, 024 and the proxy case of 021. A `v0.2.1` bundle cannot prove these: read windows, list outcomes, label provenance and install completeness are future writer fields. Patching branch by branch did not converge.
 

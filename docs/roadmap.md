@@ -153,12 +153,20 @@ Rescoped 2026-11-22 (D-121): declared policy visibility. Snellius never resolves
 **Design question:** route precedence is defined by the Gateway API spec, so evaluating it over accepted routes is "speaking Gateway API". kgateway-specific behaviour (delegation, rule replacement) is the risk. The design decides whether the controller's xDS snapshot is used as a cross-check.
 
 ### Bundle mode (E16)
-**Status:** library minor in design (awaiting owner approval); UI not started
+**Status:** library minor in implementation (design and plan approved 2026-12-04); offline promotions wait on kgwctl#24; UI not started
 **Docs:** `docs/phases/bundle-library/` (library minor)
 
 Show one kgwctl support bundle in an environment with no access to the cluster (snellius#74). Owner priority (2026-11-28): right after Phase 9, before Phases 14 and 10–13.
-1. **Library minor, now (D-150):** `v0.10.0`, before Phase 9. Other Go programs build a snapshot from a bundle read through `kgwbundle`, or from plain objects, and run the engine once under the offline rules: missing or not-proven data never reads clean, and, as recommended (D-157, owner to decide), only KGWUI-005 and the controller case of 021 decide. Every other branch reads "could not check". KGWUI-004, 023 and 024 are promoted in later additive minors once the bundle format records list outcomes, read windows and label provenance. Convergence stays unknown (E14). Recorded and recomputed findings stay apart and are compared per finding. First consumer: kgwctl `bundle analyze` (Phase 4c.4). Also fixes snellius#79.
-2. **Bundle mode UI, after Phase 9:** open a bundle in Snellius, label each finding "recorded at capture" or "recomputed", and show where they differ, with its own authorization model (no SubjectAccessReview without a cluster).
+1. **Library minor, now (D-150):** `v0.10.0`, before Phase 9, which becomes `v0.11.0`. Other Go programs build a snapshot from a bundle read through `kgwbundle`, or from plain objects, and run the engine once under the offline rules: missing or not-proven data never reads clean, and only KGWUI-005 and the controller case of 021 decide (D-157, owner 2026-12-04). Every other branch reads "could not check", and an offline install is never healthy. Convergence stays unknown (E14). Recorded and recomputed findings stay apart and are compared per finding. First consumer: kgwctl `bundle analyze` (Phase 4c.4). Also fixes snellius#79.
+2. **Offline promotions, after the writer fields:** each branch that reads "could not check" in `v0.10.0` decides in its own additive minor, with a design note and a Codex review against the requirements of design §7.3. Order:
+   1. KGWUI-023 (backend endpoints);
+   2. KGWUI-004 (watched namespaces);
+   3. KGWUI-024 (withheld config);
+   4. the proxy case of KGWUI-021;
+   5. the status checks: 002, 003, 011 (declared), 013, 014, 015, 016 (status), 017.
+
+   Depends on kgwctl writing list outcomes, read windows, label provenance, install completeness and comparison data into the bundle ([kgwctl#24](https://github.com/DuncanDoyle/kgwctl/issues/24), edge E16). A promotion gets a slot once kgwctl names the kgwbundle release that carries its fields. Checks that need change over time (001 growth, 006, 010, 012, 018, 019, 020) and data that bundles do not collect (025, 026, config dumps) stay "could not check" offline. The rest (001 gauge, 007, 008, 009, 022 version skew, computed 011 and 016) have no promotion path yet; each needs its own design note first.
+3. **Bundle mode UI, after Phase 9:** open a bundle in Snellius, label each finding "recorded at capture" or "recomputed", and show where they differ, with its own authorization model (no SubjectAccessReview without a cluster).
 - Not in scope: collecting bundles on a schedule, alert context in bundles (kgwctl D-038).
 
 ### Phase 10 — Security Posture

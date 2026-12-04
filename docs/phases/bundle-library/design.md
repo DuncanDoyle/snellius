@@ -1,6 +1,6 @@
 # Bundle library (E16): Design
 
-**Status:** r8, draft. r8 follows `reviews/design-codex-r7.md`, whose two remaining items were overlay edge cases: `v0.10.0` has no overlay support, and every observation is a read (§10). r7 took the r6 findings (record status before Events checks, §5.3). Earlier: Reviews so far: `reviews/design-codex.md` (r1, 13 findings), `reviews/design-codex-r2.md` (N1–N8), `reviews/design-codex-r3.md` (7 findings), `reviews/design-codex-r4.md` (5 findings, keeps the scope), `reviews/design-codex-r5.md`. r5 fixed the r4 findings. r6 simplifies after r5: status decisions need `generation > 0` (§7.2), Events lists pass the item checks before they are `Filtered` (§5.3), and a legacy match without a reason is undecided (§8.3), so there are four classes. r4 followed the parent's recommendation in D-157: ship the offline framework and decide only branches that need no ownership chain, no cross-read time join and no label-based proof. **The owner decides this scope (§17 question 1); it changes kgwctl 4c.4's acceptance.** Calls marked (our call) are open to change.
+**Status:** r8, approved by the owner 2026-12-04 (option A; §17 answered). r8 follows `reviews/design-codex-r7.md`, whose two remaining items were overlay edge cases: `v0.10.0` has no overlay support, and every observation is a read (§10). r7 took the r6 findings (record status before Events checks, §5.3). Earlier: Reviews so far: `reviews/design-codex.md` (r1, 13 findings), `reviews/design-codex-r2.md` (N1–N8), `reviews/design-codex-r3.md` (7 findings), `reviews/design-codex-r4.md` (5 findings, keeps the scope), `reviews/design-codex-r5.md`. r5 fixed the r4 findings. r6 simplifies after r5: status decisions need `generation > 0` (§7.2), Events lists pass the item checks before they are `Filtered` (§5.3), and a legacy match without a reason is undecided (§8.3), so there are four classes. r4 followed the parent's recommendation in D-157: ship the offline framework and decide only branches that need no ownership chain, no cross-read time join and no label-based proof. **The owner decides this scope (§17 question 1); it changes kgwctl 4c.4's acceptance.** Calls marked (our call) are open to change.
 **Date:** 2026-12-04
 **Base:** `91e7d1c` (main after #77; the design adds no code)
 **Edge:** E16 (program file at kgateway-tooling `386d436`); asks from [snellius#74](https://github.com/DuncanDoyle/snellius/issues/74) and kgwctl Phase 4c design r5 §2 DD-1, §5.2, §7 (kgwctl D-037 … D-040)
@@ -26,7 +26,7 @@ KGWUI-004, 023, 024 and the proxy case of 021 are promoted in a later additive m
 - No UI, no API endpoint, no upload, no bundle-mode authorization. These come in bundle mode, after Phase 9.
 - No config dump analysis; route joins and convergence read `unknown` (E14).
 - No decision that joins separate reads in time, follows an ownership chain or relies on labels.
-- No new kgwbundle fields. §11 proposes them; nobody files them before the owner approves.
+- No new kgwbundle fields. §11 lists them; they are requested in [kgwctl#24](https://github.com/DuncanDoyle/kgwctl/issues/24).
 - No offline opt-in for downstream checks. They read "could not check".
 
 ### Anti-goals
@@ -345,9 +345,9 @@ The "cleared offline" acceptance case: a recorded 005 for an identified, unconfl
 3. **Install identity for overlay-only objects.** How a selected install is identified when its controller Deployment exists only as an overlay.
 4. **Pinned matching.** How `Options.Pinned` matches an install whose identity the overlay changes.
 
-## 11. Writer fields: a cross-repo request to propose (D-155)
+## 11. Writer fields: the cross-repo request (D-155)
 
-Not filed. After approval, one `cross-repo` issue to kgwctl naming E16, additive to format 1. These are what the promotions in §7.3 need.
+Filed 2026-12-04 as [kgwctl#24](https://github.com/DuncanDoyle/kgwctl/issues/24), naming E16, additive to format 1. These are what the promotions in §7.3 need.
 1. **List outcomes.** `Manifest.Lists []ListOutcome`, frozen at seal and kept when bounded, with a `listsOmitted` counter: `id`, `domain`, `kind`, `namespace`, `status` (`complete`, `filtered`, `incomplete`, `denied`, `failed`, `not-attempted`), `listed`, `written`, `excluded` per reason, `observed {start, end}`. Each item names its list ID.
 2. **Read windows.** `Item.Observed {start, end}`: when the read was sent and answered.
 3. **Label and redaction provenance.** Per file, which fields redaction rewrote, at least for labels; or a writer guarantee that the labels joins use (`kubernetes.io/service-name`, namespace labels) are never rewritten.
@@ -436,3 +436,9 @@ Built cases: one omitted workload namespace; one missing proxy replica record; o
 2. **Tag order.** `v0.10.0` for this release; Phase 9 moves to `v0.11.0`. Confirm.
 3. **The cross-repo request (§11).** List outcomes, read windows, label and redaction provenance, install completeness, comparison data in kgwctl's check report, and typed recorded findings. May it go to kgwctl as one issue after approval?
 4. **Equality ignores facts.** `changed` compares severity and the reason token, not counts (§8.1). kgwctl's §7 says "a different result". Confirm that facts are shown but not compared.
+
+**Answers (owner, 2026-12-04):**
+1. Option A.
+2. `v0.10.0` for this release; Phase 9 becomes `v0.11.0`.
+3. Yes: filed as [kgwctl#24](https://github.com/DuncanDoyle/kgwctl/issues/24).
+4. Yes: facts are shown but not compared.

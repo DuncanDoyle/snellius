@@ -6,7 +6,7 @@ Base: 91e7d1c
 Author: anthropic (claude-opus-5-5) wrote the design and plan; the code author is recorded when implementation starts
 Advisory: none
 Docs: docs/phases/bundle-library/
-Status: design and plan r8 on branch `duncandoyle/bundleLibrary` (D-150 … D-157, proposed). Reviews: reviews/design-codex.md (r1), design-codex-r2.md (r2), design-codex-r3.md (r3), design-codex-r4.md (r4, keeps option A; taken in r5), design-codex-r5.md (r5; simplified in r6), design-codex-r6.md (r6; two P2s taken in r7), design-codex-r7.md (r7; overlays cut in r8). r4 to r8 follow the parent's recommendation in D-157: the framework plus KGWUI-005 and the controller case of 021. The owner decides that scope (design §17 question 1); it changes kgwctl 4c.4 acceptance. No code before approval. Phase 9's design is pending owner approval on its own branch (`duncandoyle/phase9Design`, `6bdfd5d`; D-139 … D-147, edge E17); this file tracks the bundle library until that branch merges.
+Status: design r8 and plan approved by the owner 2026-12-04 (option A; D-150 … D-157 accepted). Implementation on branch `duncandoyle/bundleLibrary`, one PR per step. Reviews: reviews/design-codex.md (r1), design-codex-r2.md (r2), design-codex-r3.md (r3), design-codex-r4.md (r4, keeps option A; taken in r5), design-codex-r5.md (r5; simplified in r6), design-codex-r6.md (r6; two P2s taken in r7), design-codex-r7.md (r7; overlays cut in r8). r4 to r8 follow the parent's recommendation in D-157: the framework plus KGWUI-005 and the controller case of 021. The owner chose that scope (option A); it changes kgwctl 4c.4 acceptance. Phase 9's design is pending owner approval on its own branch (`duncandoyle/phase9Design`, `6bdfd5d`; D-139 … D-147, edge E17); this file tracks the bundle library until that branch merges.
 
 ### Queue
 - [x] Q0a cross-model design review (reviews/design-codex.md): 13 findings accepted; r2 written
@@ -17,14 +17,14 @@ Status: design and plan r8 on branch `duncandoyle/bundleLibrary` (D-150 … D-15
 - [x] Q0f r6 review (reviews/design-codex-r6.md): two P2s taken; r7 written
 - [x] Q0g r7 review (reviews/design-codex-r7.md): overlay support cut from `v0.10.0`; r8 written
 - [x] Q0h r8 review (reviews/design-codex-r8.md): one P2 wording fix applied (`e8a1517`); no open P1/P2
-- [ ] Q0 owner decision on scope and approval of design r8 and plan (design §17, four questions) ← CURRENT
-- [ ] Q1 (step 1) snellius#79: `walk` observes each informer's access once (D-156)
+- [x] Q0 owner decision (2026-12-04): option A, `v0.10.0` with Phase 9 as `v0.11.0`, the §11 request filed as kgwctl#24, equality without facts; design r8 and plan approved
+- [ ] Q1 (step 1) snellius#79: `walk` observes each informer's access once (D-156) ← CURRENT
 - [ ] Q2 (step 2) transforms to `internal/cachefacts`; `Access.NotCollected`, `ModeOffline`, `AvailNotCollected`
 - [ ] Q3 (step 3) vertical slice with KGWUI-005, including the `install/` against `workloads/` conflict rule
 - [ ] Q4 (step 4) `frombundle` coverage only: every conformance fixture plus built cases
 - [ ] Q5 (step 5) KGWUI-021 controller case; proxy case could not check
 - [ ] Q6 (step 6) remaining tests; README offline example, findings and documentation notes
-- Later minors: promotions of KGWUI-004, 023, 024 and proxy 021 after the design §11 writer fields (design §7.3)
+- Later minors: offline promotions in roadmap order (023, 004, 024, proxy 021, status checks) after the design §11 writer fields (kgwctl#24; design §7.3)
 - [ ] Q9 phase review, close, release gate, tag `v0.10.0`, program E16 update, kgwctl notice
 
 ### Exit gates
@@ -43,7 +43,7 @@ Program file: https://github.com/DuncanDoyle/kgateway-tooling/blob/main/program.
 Waiting on: nothing. kgwbundle `v0.2.1` (E16, 2026-12-02) is the input format; kgwctl `v0.2.0` ships `bundle analyze` on it.
 Consumers: E16 to kgwctl Phase 4c.4 (offline recompute), which waits on this tag. At close: update E16 in the program file, then one `cross-repo` issue in kgwctl naming E16 and `v0.10.0`, after the tag's checks pass. Earlier: E2, E3, E8 through `v0.8.0`; E7 through `v0.9.0`.
 Open `cross-repo` issues here: #79 (fixed in this release), #74 (E16; the library covers kgwctl's needs, bundle mode follows Phase 9), #78 and #71 (xdsview E15, for Phase 12), #70 (xdsview Phase 9 review, done, not closed), #63, #21, #15 (E4/E5, for Phase 12).
-To propose after approval (design §11): one `cross-repo` issue in kgwctl for list outcomes, read times and typed recorded findings in kgwbundle.
+Waiting on, for the later promotions only: [kgwctl#24](https://github.com/DuncanDoyle/kgwctl/issues/24) (design §11 writer fields, filed 2026-12-04).
 
 ## Carry-over (deferred to later phases)
 - (P4) Phase 8 and 9 (phase review PH6): extensions receive the raw publication beside per-object visibility helpers; policy relations (Phase 8, no inherited policy, D-121) and winning-route predictions must use viewer-scoped computations so a hidden input cannot change a readable result (D-085) — src: phases/phase-7/reviews/phase-codex.md

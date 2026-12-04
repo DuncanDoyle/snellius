@@ -1,7 +1,7 @@
 # Bundle library (E16): Implementation plan
 
 **Design:** `design.md` (this directory), r8. Read it first; §4 (API), §5 (coverage and conflicts), §6.2 (controller Deployment and plain inputs), §6.3 (process source), §7 (fail-closed and the matrix) and §8 (comparison) are binding.
-**Scope:** design r4 follows the parent's recommendation (D-157, option A of design §17 question 1). If the owner picks option B, this plan is rewritten before any step starts.
+**Scope:** option A of design §17 question 1 (D-157). The owner approved the design r8 and this plan on 2026-12-04.
 **Base:** `91e7d1c`
 **Ships as:** `v0.10.0`, through the release gate after the phase review (design §14). Previous tag: `v0.9.3`.
 **Sub-phases:** none planned. Each step is one reviewable PR into the phase branch `duncandoyle/bundleLibrary`, which merges into main after the phase review. An accepted architecture finding that changes the design becomes a planned sub-phase with an amended `decisions.md` entry and owner approval, never a fix inside a step.
@@ -59,5 +59,5 @@ Order: 1 and 2 are independent. 3 needs 2. 4 and 5 need 3 and can land in either
 - Bundle mode: UI, API, upload and its authorization model, after Phase 9.
 - Overlays: an additive API change for kgwctl Phase 5, with its own design note (design §10).
 - Promotions of KGWUI-004, 023, 024 and the proxy case of 021, each an additive minor with its own design note and Codex review, after the §11 writer fields land (design §7.3).
-- The writer fields request to kgwctl (design §11), once the owner approves.
+- The writer fields: requested in kgwctl#24 (design §11).
 - Controller logs, proxy stats, config dumps and listener evidence offline.
