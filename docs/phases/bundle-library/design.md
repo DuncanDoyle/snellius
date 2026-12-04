@@ -153,7 +153,7 @@ The caller reads the archive with `kgwbundle.Read`. The error is for a programmi
 - `health.Input.Offline` and `engine.Config.Offline` (`*health.Offline`); the engine builds `health.Input` (`pkg/engine/engine.go:484`).
 - `health.AvailNotCollected`.
 - `health.Finding.Compare *health.CompareData` (`json:"-"`): comparison key and reason token (§8.1), set by the producing branch before IDs are ranked.
-- `health.Offline` and its `Controllers` (`map[types.UID]*appsv1.Deployment`): the identified controller Deployments as captured, by UID (§6.2). 005 and the controller 021 decide only when the install's Deployment matches the captured copy in ref, UID, `resourceVersion`, `metadata.generation`, `spec.replicas` and the whole status, so a detector's own copy is never evidence.
+- `health.Offline` and its `Controllers` (`map[types.UID]install.Captured`): the identified controller Deployments as captured, by UID (§6.2). `install.Captured.Same` holds the comparison at the `pkg/install` boundary (D-016): 005 and the controller 021 decide only when the install's Deployment matches the captured copy in namespace, name, UID, `resourceVersion`, `metadata.generation`, `spec.replicas` and the whole status, so a detector's own copy is never evidence.
 - `health.Offline.BuiltInProcess`: true when the install's process source is the built-in `process.Kube` (§6.3). The engine derives it per install from that install's `Hooks.Process`, on a copy of `Config.Offline`.
 - `internal/comparekey`: the emitted keys and tokens as Go names (`Key`, `Parse`, `BranchControllerNotReady`, `ReasonScaledToZero`, `ReasonNotReady`, `BranchRolloutController`, `BranchRolloutProxy`, `ReasonProgressDeadline`). The names are implementation wiring; their string values are stable (§7.2, §8.1).
 - `health.Report.Offline *health.OfflineReport` (`json:"-"`), nil live: the assessed keys and per-branch outcomes `pkg/offline` reads.
@@ -253,7 +253,7 @@ Every registered check (`pkg/health/checks.go:27-30`), in run order.
 | computed views | 012 | could not check | — | persistence and `Mature` |
 | status progress | 018 | could not check | — | — |
 
-The 021 branches carry the labels `controller` and `proxy` in the branch outcomes and in the comparison key. Each 021 finding is tagged with its producing branch, so a proxy 021 can never withdraw or join the controller assessment.
+The 021 branches carry the outcome labels `controller` and `proxy`, and each 021 finding has an internal tag for its producing branch, so a proxy 021 can never withdraw or join the controller assessment. Only the `controller` branch has a comparison key (§8.1); the proxy branch has its outcome label and internal tag only.
 
 ### 7.3 Promotion requirements (kept from the r2 and r3 reviews)
 Each promotion is an additive minor with its own design note and Codex review. It starts only after kgwbundle carries the §11 fields it needs.
