@@ -20,11 +20,12 @@ Status: design r8 and plan approved by the owner 2026-12-04 (option A; D-150 …
 - [x] Q0 owner decision (2026-12-04): option A, `v0.10.0` with Phase 9 as `v0.11.0`, the §11 request filed as kgwctl#24, equality without facts; design r8 and plan approved
 - [x] Q1 (step 1) snellius#79: `walk` observes each informer's access once (D-156) — PR #82 (stacked into the phase branch), reviews/step1-codex.md
 - [x] Q2 (step 2) transforms to `internal/cachefacts`; `Access.NotCollected`, `ModeOffline`, `AvailNotCollected` — PR #83, stacked on #82, reviews/step2-codex.md; also a shared plain-object Pod and Deployment selection rule (review #2)
-- [ ] Q3 (step 3) vertical slice with KGWUI-005, including the `install/` against `workloads/` conflict rule ← CURRENT (branch `duncandoyle/bundleStep3`, stacked on #83)
-- [ ] Q4 (step 4) `frombundle` coverage only: every conformance fixture plus built cases
-- [ ] Q5 (step 5) KGWUI-021 controller case; proxy case could not check
+- [x] Q3 (step 3) vertical slice with KGWUI-005, including the `install/` against `workloads/` conflict rule — PR #84, stacked on #83, reviews/step3-codex.md (three P1s fixed). About 2,700 lines of Go against ~750 planned: owner approval pending (review #8)
+- [ ] Q4 (step 4) `frombundle` coverage only: every conformance fixture plus built cases; also coverage tests for the step-4 pieces step 3 brought forward ← CURRENT
+- [ ] Q5 (step 5) KGWUI-021 controller case; proxy case could not check; tag both 021 branches (controller and proxy) with their producing branch (step 3 re-review r2-3)
 - [ ] Q6 (step 6) remaining tests; README offline example, findings and documentation notes
 - Later minors: offline promotions in roadmap order (023, 004, 024, proxy 021, status checks) after the design §11 writer fields (kgwctl#24; design §7.3)
+- [ ] Q7 (P3 correctness, deferred from step 3 review) the matrix test checks a hand-written table; checks should declare their codes, with a test that findings stay inside them — src: reviews/step3-codex.md r2 P3s
 - [ ] Q9 phase review, close, release gate, tag `v0.10.0`, program E16 update, kgwctl notice
 
 ### Exit gates
