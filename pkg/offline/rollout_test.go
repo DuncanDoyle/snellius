@@ -416,9 +416,14 @@ func TestDeploymentEvidenceGate(t *testing.T) {
 	}
 	redacted := other("9")
 	redacted.Object["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["automountServiceAccountToken"] = "[redacted]"
+	// A kind that cannot be read, in a known namespace, with no UID that matches anything.
+	unreadable := other("10")
+	unreadable.Object["kind"] = int64(7)
+	unreadable.SetUID("unrelated")
 	for name, extra := range map[string][]Observation{
 		"second controller with a resourceVersion disagreement": {{Object: other("7"), Source: "get"}, {Object: other("8"), Source: "get"}},
 		"ordinary Deployment that fails typed conversion":       {{Object: redacted, Source: "get"}},
+		"observation with an unreadable kind":                   {{Object: unreadable, Source: "get"}},
 	} {
 		in := plain(t, controller(1, 1), true)
 		in.Observations = append(in.Observations, extra...)

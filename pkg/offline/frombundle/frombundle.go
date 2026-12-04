@@ -125,12 +125,21 @@ func Input(b *kgwbundle.Bundle) (offline.Input, error) {
 // wholeManifest applies design §5.2: nothing cut from the manifest, the member
 // limit recorded and not reached, and the writer finished. The reason is why not.
 func wholeManifest(b *kgwbundle.Bundle) (bool, string) {
+	if b.Manifest().Scope.InstallsOmitted > 0 {
+		return false, "scope entries cut from the manifest"
+	}
+	return wholeBesideInstalls(b)
+}
+
+// wholeBesideInstalls is wholeManifest without the InstallsOmitted count, which only
+// says other installs may exist (design §6.2 rule 1) and hides no written copy.
+func wholeBesideInstalls(b *kgwbundle.Bundle) (bool, string) {
 	m := b.Manifest()
 	s := m.Scope
 	switch {
 	case m.ItemsOmitted > 0 || m.ReplicasOmitted > 0 || m.CollectorsOmitted > 0 || m.Truncated:
 		return false, "entries cut from the manifest"
-	case s.OutsideBoundOmitted > 0 || s.WorkloadNamespacesOmitted > 0 || s.InstallsOmitted > 0:
+	case s.OutsideBoundOmitted > 0 || s.WorkloadNamespacesOmitted > 0:
 		return false, "scope entries cut from the manifest"
 	case slices.ContainsFunc(s.Installs, func(i kgwbundle.Install) bool {
 		return i.Discovery.SelectorsOmitted > 0 || i.Discovery.UnwatchedOmitted > 0
@@ -140,7 +149,7 @@ func wholeManifest(b *kgwbundle.Bundle) (bool, string) {
 		return false, "member limit not recorded or reached"
 	case m.Finalization != "complete":
 		return false, "the writer did not finish"
-	case b.Metadata(kgwbundle.ManifestFile).Clipped:
+	case b.Metadata(kgwbundle.ManifestFile).Clipped && s.InstallsOmitted == 0: // Clipped also counts InstallsOmitted
 		return false, "manifest clipped"
 	}
 	return true, ""
@@ -542,15 +551,47 @@ func unusableUIDs(b *kgwbundle.Bundle, p string) []offline.Observation {
 	if its, ok := m["items"].([]any); ok {
 		objs = append(objs, its...)
 	}
+	kind, ns := pathKind(p)
 	var out []offline.Observation
 	for _, o := range objs {
 		obj, _ := o.(map[string]any)
 		meta, _ := obj["metadata"].(map[string]any)
 		if uid, _ := meta["uid"].(string); uid != "" {
-			out = append(out, offline.Observation{Object: &unstructured.Unstructured{Object: map[string]any{"metadata": map[string]any{"uid": uid}}}, Source: p})
+			// The kind and namespace the path implies, so the Deployment evidence gate counts it (design §6.2 rule 4).
+			stub := map[string]any{"metadata": map[string]any{"uid": uid, "namespace": ns}}
+			if kind != "" {
+				stub["kind"] = kind
+			}
+			out = append(out, offline.Observation{Object: &unstructured.Unstructured{Object: stub}, Source: p})
 		}
 	}
 	return out
+}
+
+// pathKind is the kind and namespace a member path implies: resources/<group>/<Kind>/<ns>/…,
+// workloads/<ns>/<file> or install/<ns>/…; "" for what it does not say.
+func pathKind(p string) (kind, ns string) {
+	ps := strings.Split(p, "/")
+	switch {
+	case len(ps) == 5 && ps[0] == "resources":
+		kind, ns = ps[2], ps[3]
+	case len(ps) == 3 && ps[0] == "workloads":
+		ns = ps[1]
+		switch ps[2] {
+		case "namespace.yaml":
+			kind = namespaceKind.Kind
+		case "events.yaml":
+			kind = eventKind.Kind
+		default:
+			kind = workloadKinds[ps[2]].Kind
+		}
+	case len(ps) == 3 && ps[0] == "install":
+		kind, ns = installKinds[ps[1] == "_cluster"].Kind, ps[1]
+	}
+	if ns == "_cluster" {
+		ns = ""
+	}
+	return kind, ns
 }
 
 // deploymentEvidence applies design §6.2's coarse rule. In a namespace where any
@@ -582,6 +623,31 @@ func deploymentEvidence(b *kgwbundle.Bundle, in *offline.Input, items []kgwbundl
 		wrote := slices.ContainsFunc(b.Records(it.Path), func(r kgwbundle.Record) bool { return r.Status == kgwbundle.ItemOK })
 		if _, seen := incomplete[ns]; why != "" && wrote && !seen {
 			incomplete[ns] = it.Path + ": " + why
+		}
+	}
+	// A manifest that is not whole, or a member without a record, can hide a written copy anywhere.
+	whole, why := wholeBesideInstalls(b)
+	if len(b.Unlisted()) > 0 {
+		whole, why = false, "a member has no record"
+	}
+	if !whole {
+		mark := func(ns string) {
+			if _, seen := incomplete[ns]; !seen {
+				incomplete[ns] = "the manifest is not whole: " + why
+			}
+		}
+		for _, o := range in.Observations {
+			if r := objects.RefOf(o.Object); r.Group == deployment.Group && r.Kind == deployment.Kind {
+				mark(r.Namespace)
+			}
+		}
+		for _, l := range in.Lists {
+			if l.Kind == deployment {
+				mark(l.Namespace)
+			}
+		}
+		for _, s := range in.Installs {
+			mark(s.Namespace)
 		}
 	}
 	for ns, why := range incomplete {

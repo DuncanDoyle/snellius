@@ -112,7 +112,11 @@ func transform(t *testing.T, archive []byte, member func(rel string, data []byte
 			t.Fatal(err)
 		}
 		root, rel, _ := strings.Cut(h.Name, "/")
-		if to, after := member(rel, data); to != rel || !bytes.Equal(after, data) {
+		to, after := member(rel, data)
+		if to == "" {
+			continue // the member is dropped from the archive
+		}
+		if to != rel || !bytes.Equal(after, data) {
 			h.Name, data = root+"/"+to, after
 			sizes[to] = len(data)
 		}
@@ -348,6 +352,7 @@ func TestUnusableEvidenceBlocks(t *testing.T) {
 func TestDeploymentEvidenceIncomplete(t *testing.T) {
 	clean := fixture(t, "writer/clean.tar.gz")
 	const resPath = "resources/apps/Deployment/kgateway-system/kgateway.yaml"
+	const otherRes = "resources/apps/Deployment/kgateway-system/other.yaml"
 	wrongSize := func(p string) func(map[string]any) {
 		return manifestItems(p, func(m map[string]any) { m["size"] = float64(7) })
 	}
@@ -363,7 +368,27 @@ func TestDeploymentEvidenceIncomplete(t *testing.T) {
 		{"ordinary Deployment with a redacted boolean", rebuild(t, clean, map[string]func(string) string{workloadCopy: replace(`items:\n`,
 			"items:\n- apiVersion: apps/v1\n  kind: Deployment\n  metadata:\n    name: other\n    namespace: kgateway-system\n    resourceVersion: \"5\"\n    uid: other-uid\n"+
 				"  spec:\n    template:\n      spec:\n        automountServiceAccountToken: \"[redacted]\"\n")}), false},
-		{"denied workload list: the install read decides", rebuild(t, clean, nil, manifestItems(workloadCopy, func(m map[string]any) { m["status"], m["reason"] = "denied", "403" })), true},
+		// A denied record wrote no copy: the member is gone, so the install read decides (ruling 1).
+		{"denied workload list: the install read decides", transform(t, clean, func(rel string, data []byte) (string, []byte) {
+			if rel == workloadCopy {
+				return "", nil
+			}
+			return rel, data
+		}, manifestItems(workloadCopy, func(m map[string]any) { m["status"], m["reason"] = "denied", "403" })), true},
+		// Codex q8 r5 #1: a resources/ Deployment that discovery rejects (served.json unusable)
+		// still counts, through its path-implied kind and namespace.
+		{"resources Deployment rejected on discovery", rebuild(t, renamed(t, clean, routeList+"/default/example.yaml", otherRes), map[string]func(string) string{
+			otherRes: func(string) string {
+				return "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: other\n  namespace: kgateway-system\n  resourceVersion: \"5\"\n  uid: other-uid\n" +
+					"spec:\n  template:\n    spec:\n      automountServiceAccountToken: \"[redacted]\"\n"
+			},
+			kgwbundle.ServedPath: func(string) string { return "{" },
+		}), false},
+		// Codex q8 r5 #2: the install record is cut from the manifest; its payload stays and disagrees.
+		{"install copy unlisted and disagreeing", rebuild(t, clean, map[string]func(string) string{installCopy: replace(`(\n\s+)readyReplicas: 1\n`, "${1}readyReplicas: 0\n")},
+			func(item map[string]any) {
+				item["items"] = slices.DeleteFunc(item["items"].([]any), func(it any) bool { return it.(map[string]any)["path"] == installCopy })
+			}), false},
 	} {
 		r, err := offline.Run(context.Background(), input(t, c.archive), offline.Options{})
 		if err != nil {
