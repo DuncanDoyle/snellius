@@ -85,6 +85,7 @@ func TestSnapshotSyncedAgreesWithAccessWhileLoading(t *testing.T) {
 		{"scoped served kind", []string{"shop"}, func(c *Cache, f tracked) { c.dyn[gatewaysGVR] = []tracked{f} }, gatewaysGVR},
 		{"pods", nil, func(c *Cache, f tracked) { c.pods = []tracked{f} }, PodsGVR},
 		{"deployments", nil, func(c *Cache, f tracked) { c.deploys = []tracked{f} }, DeploymentsGVR},
+		// Namespaces already read their access once; this guards that behaviour.
 		{"namespaces", nil, func(c *Cache, f tracked) { c.ns = f }, NamespacesGVR},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -107,30 +108,37 @@ func TestSnapshotSyncedAgreesWithAccessWhileLoading(t *testing.T) {
 	}
 }
 
-// With several informers for one kind in a namespace, one loading and one denied,
-// Synced follows the loading one, not the denied one the aggregate could report.
+// With one namespace loading and another denied, the kind's aggregate is denied
+// (worst), yet Synced follows the loading informer, not the settled aggregate.
 func TestSnapshotSyncedWithDeniedAndLoadingInformers(t *testing.T) {
-	for _, scope := range [][]string{nil, {"shop"}} {
-		ns := ""
-		if scope != nil {
-			ns = scope[0]
+	for _, loadingFirst := range []bool{true, false} {
+		loading, _ := scripted("loading", false, true)
+		denied := failed("denied", apierrors.NewForbidden(gatewaysGVR.GroupResource(), "", errors.New("no")))
+		ts := []tracked{denied, loading}
+		if loadingFirst {
+			ts = []tracked{loading, denied}
 		}
-		loading, _ := scripted(ns, false, true)
-		denied := failed(ns, apierrors.NewForbidden(gatewaysGVR.GroupResource(), "", errors.New("no")))
-		c := handBuilt(scope, map[schema.GroupVersionResource][]tracked{gatewaysGVR: {loading, denied}})
+		c := handBuilt([]string{"denied", "loading"}, map[schema.GroupVersionResource][]tracked{gatewaysGVR: ts})
 		s := c.Snapshot()
 		if s.Synced {
-			t.Errorf("scope %q: Synced with one informer loading and one denied", scope)
+			t.Errorf("loading first %v: Synced with one namespace loading and one denied", loadingFirst)
 		}
-		if a := s.Access[gatewaysGVR]; a != (Access{}) {
-			t.Errorf("scope %q: Access %+v, want loading", scope, a)
+		if a := s.Access[gatewaysGVR]; !a.Denied || a.OK {
+			t.Errorf("loading first %v: Access %+v, want denied", loadingFirst, a)
 		}
-		requireConsistent(t, s)
+		byNS := s.NamespaceAccess[gatewaysGVR]
+		if a, ok := byNS["loading"]; !ok || a != (Access{}) {
+			t.Errorf("loading first %v: namespace loading %+v (present %v), want loading", loadingFirst, a, ok)
+		}
+		if a, ok := byNS["denied"]; !ok || !a.Denied || a.OK {
+			t.Errorf("loading first %v: namespace denied %+v (present %v), want denied", loadingFirst, a, ok)
+		}
 	}
 }
 
 // In list mode a failed required LIST holds back Synced and shows in Access;
 // a denied one does not hold it back, and a list-only kind never does.
+// It guards existing list-mode behaviour that the single read must keep.
 func TestListedSnapshotFailedRequiredInformer(t *testing.T) {
 	listOnlyGVR := schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "grpcroutes"}
 	for _, tc := range []struct {
