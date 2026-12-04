@@ -669,6 +669,15 @@ func TestReviewR1Coverage(t *testing.T) {
 			t.Error("no cluster-wide GatewayClass list")
 		}
 	})
+	t.Run("discovery calls a _cluster kind namespaced", func(t *testing.T) {
+		toNamespaced := replace(`("kind": "GatewayClass",\s*"namespaced": )false`, "${1}true")
+		c := read(t, rebuild(t, fixture(t, "writer/outside-bound.tar.gz"), map[string]func(string) string{kgwbundle.ServedPath: toNamespaced}))
+		for _, l := range c.in.Lists {
+			if strings.HasPrefix(l.ID, classList) && (l.ID != classList || l.Namespace != "") {
+				t.Errorf("%s in %q; want only the cluster-wide GatewayClass list", l.ID, l.Namespace)
+			}
+		}
+	})
 	t.Run("clipped CRD annotations", func(t *testing.T) {
 		c := read(t, rebuild(t, clean, map[string]func(string) string{kgwbundle.CRDsPath: replace(`"name":`, `"clippedAnnotations": ["a"], "name":`)}))
 		if !c.noted(kgwbundle.CRDsPath, "clipped") {

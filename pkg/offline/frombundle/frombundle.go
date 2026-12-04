@@ -333,12 +333,15 @@ func resourceLists(b *kgwbundle.Bundle, in *offline.Input, scopes map[schema.Gro
 			add(dir+"/"+nsDir, nsDir)
 			return dir + "/" + nsDir
 		}
-		namespaced := kindScope(scopes, gk) == scopeNamespaced
+		namespaced, clusterRecord := kindScope(scopes, gk) == scopeNamespaced, false
 		for _, p := range paths[dir] {
 			ps := strings.Split(p, "/")
 			listOf(ps[3])
 			namespaced = namespaced || ps[3] != "_cluster"
+			clusterRecord = clusterRecord || ps[3] == "_cluster"
 		}
+		// A _cluster record fixes the domain; discovery never adds namespace lists to it.
+		namespaced = namespaced && !clusterRecord
 		// A requested namespace without records still has its list, for a kind read per namespace.
 		if requested != nil && namespaced {
 			for _, ns := range requested {
