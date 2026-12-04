@@ -18,6 +18,7 @@ import (
 
 // TestSelectionMatchesListOptions checks the plain-object selection rule against
 // what the watches' LIST options select, for equality, set-based and multiple selectors.
+// The WATCH calls set the same option through cachefacts.LabelSelector, so LIST stands for both.
 func TestSelectionMatchesListOptions(t *testing.T) {
 	must := func(s string) labels.Selector {
 		sel, err := labels.Parse(s)
@@ -44,6 +45,22 @@ func TestSelectionMatchesListOptions(t *testing.T) {
 			d.UID += "-d"
 			objs, all = append(objs, p, d), append(all, p, d)
 		}
+	}
+	// Written by hand: Pods b, g (kgateway=kgateway) and d, f (app in (gw, edge),
+	// tier!=canary; e is canary); proxy Pods h (exists); Deployments g and d (!skip; f has skip).
+	expected := map[string]map[string][]string{
+		"cluster": {
+			"pods": {"infra/infra-b", "infra/infra-d", "infra/infra-f", "infra/infra-g",
+				"kgateway-system/kgateway-system-b", "kgateway-system/kgateway-system-d", "kgateway-system/kgateway-system-f", "kgateway-system/kgateway-system-g",
+				"shop/shop-b", "shop/shop-d", "shop/shop-f", "shop/shop-g"},
+			"proxy pods":  {"infra/infra-h", "kgateway-system/kgateway-system-h", "shop/shop-h"},
+			"deployments": {"infra/infra-d", "infra/infra-g", "kgateway-system/kgateway-system-d", "kgateway-system/kgateway-system-g", "shop/shop-d", "shop/shop-g"},
+		},
+		"scoped": {
+			"pods":        {"infra/infra-b", "infra/infra-d", "infra/infra-f", "infra/infra-g", "shop/shop-b", "shop/shop-d", "shop/shop-f", "shop/shop-g"},
+			"proxy pods":  {"infra/infra-h", "shop/shop-h"},
+			"deployments": {"infra/infra-d", "infra/infra-g", "shop/shop-d", "shop/shop-g"},
+		},
 	}
 	for name, namespaces := range map[string][]string{"cluster": nil, "scoped": {"shop", "infra", ""}} {
 		t.Run(name, func(t *testing.T) {
@@ -72,8 +89,12 @@ func TestSelectionMatchesListOptions(t *testing.T) {
 					}
 				}
 				slices.Sort(want)
-				if len(want) == 0 || len(want) == len(all)/2 || !slices.Equal(c.got, want) {
+				if !slices.Equal(c.got, want) {
 					t.Errorf("%s: listed %v, rule selects %v", kind, c.got, want)
+				}
+				// Both sides read LabelSelector; the hand-written list catches a shared regression.
+				if exp := expected[name][kind]; !slices.Equal(want, exp) {
+					t.Errorf("%s: rule selects %v, want %v", kind, want, exp)
 				}
 			}
 		})
