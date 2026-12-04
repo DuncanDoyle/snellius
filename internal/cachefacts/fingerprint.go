@@ -28,8 +28,9 @@ type KindPrint struct {
 	Hash  uint64
 }
 
-// Add counts one object.
-func (k *KindPrint) Add(uid types.UID, rv string) {
+// addPrint counts one object in k. It is a function, not a method, so the
+// pkg/cache alias of KindPrint gains no method.
+func addPrint(k *KindPrint, uid types.UID, rv string) {
 	k.Count++
 	k.Hash += ObjHash(uid, rv)
 }
@@ -103,7 +104,7 @@ func (p *Printer) Add(gvr schema.GroupVersionResource, o any) {
 		return
 	}
 	m := o.(metav1.Object)
-	p.cur.Add(m.GetUID(), m.GetResourceVersion())
+	addPrint(p.cur, m.GetUID(), m.GetResourceVersion())
 }
 
 // Finish keys the result by GVR.String() and gives every kind in access an

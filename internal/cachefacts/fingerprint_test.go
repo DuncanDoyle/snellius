@@ -35,7 +35,7 @@ type obj struct{ uid, rv string }
 func printOf(objs []obj) KindPrint {
 	var k KindPrint
 	for _, o := range objs {
-		k.Add(types.UID(o.uid), o.rv)
+		addPrint(&k, types.UID(o.uid), o.rv)
 	}
 	return k
 }
