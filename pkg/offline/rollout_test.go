@@ -140,6 +140,44 @@ func TestDetectorCopyIsNotEvidence(t *testing.T) {
 	}
 }
 
+// Two copies with one UID and resourceVersion but other evidence conflict: whichever
+// copy assembly keeps, 005 and 021 could not check (step 5 re-review P1).
+func TestSameVersionOtherEvidenceConflicts(t *testing.T) {
+	read := stuck(1, 1)
+	two := int32(2)
+	read.Spec.Replicas = &two // 1/2 ready, past its deadline
+	listed := controller(2, 2)
+	listed.Status.Conditions = nil // 2/2 ready, no deadline
+	in := plain(t, read, true)
+	in.Observations = append(in.Observations, Observation{Object: toU(t, listed), Source: "list", List: "deps"})
+	in.Lists = []List{{ID: "deps", Kind: deploymentKind, Namespace: read.Namespace, State: Filtered}}
+	r := run(t, in)
+	if decided(r) || branchState(r, "stuck rollouts", comparekey.BranchRolloutController) != branchCouldNotCheck {
+		t.Errorf("branches %+v; want 005 and 021 could not check", r.Installs[0].Branches)
+	}
+	recs := []Recorded{
+		{Install: "kgw.kgateway", Code: health.CodeControllerNotReady, Key: key005(read), Reason: comparekey.ReasonNotReady, Severity: health.SeverityError, Resource: &ctrlRef},
+		{Install: "kgw.kgateway", Code: health.CodeRolloutStuck, Key: key021(ctrlRef), Reason: comparekey.ReasonProgressDeadline, Severity: health.SeverityWarning, Resource: &ctrlRef},
+	}
+	ds := Compare(recs, r)
+	if len(ds) != len(recs) {
+		t.Errorf("differences %+v; want one per recorded entry", ds)
+	}
+	for _, d := range ds {
+		if d.Class != UndecidedOffline {
+			t.Errorf("recorded %s: %s; want undecided offline", d.Recorded.Code, d.Class)
+		}
+	}
+	// A condition message alone may differ: redaction can rewrite it (§5.6).
+	msg := read.DeepCopy()
+	msg.Status.Conditions[0].Message = "redacted"
+	in = plain(t, read, true)
+	in.Observations = append(in.Observations, Observation{Object: toU(t, msg), Source: "get"})
+	if r := run(t, in); !decided(r) || !has021(r) {
+		t.Errorf("message only: %+v; want 005 and 021 decided", r.Installs[0])
+	}
+}
+
 // A recorded 021 clears only on its exact key: current status, no deadline and
 // an identified Deployment. Stale status, a contradictory key or a Gateway stay undecided.
 func TestCompare021(t *testing.T) {

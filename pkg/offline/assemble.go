@@ -157,13 +157,37 @@ func (a *assembly) close(lists map[string]*listState, byRef map[objects.Ref][]ob
 	}
 }
 
-// sameObject reports whether two observations are one object: equal UID and
-// resourceVersion when both carry them, else equal content (design §5.4).
+// sameObject reports whether two observations are one object: equal UID,
+// resourceVersion and evidence when both carry the tuple, else equal content (design §5.4).
 func sameObject(x, y *unstructured.Unstructured) bool {
 	if x.GetUID() != "" && x.GetResourceVersion() != "" && y.GetUID() != "" && y.GetResourceVersion() != "" {
-		return x.GetUID() == y.GetUID() && x.GetResourceVersion() == y.GetResourceVersion()
+		return x.GetUID() == y.GetUID() && x.GetResourceVersion() == y.GetResourceVersion() &&
+			reflect.DeepEqual(evidence(x), evidence(y))
 	}
 	return reflect.DeepEqual(x.Object, y.Object)
+}
+
+// evidence is what decisions may read from u: generation, spec and status. Condition
+// messages are left out, because redaction may rewrite them (§5.6).
+func evidence(u *unstructured.Unstructured) []any {
+	status := u.Object["status"]
+	if s, ok := status.(map[string]any); ok {
+		if conds, ok := s["conditions"].([]any); ok {
+			s = maps.Clone(s) // shallow copies; u stays unchanged
+			out := make([]any, len(conds))
+			for i, c := range conds {
+				if m, ok := c.(map[string]any); ok {
+					m = maps.Clone(m)
+					delete(m, "message")
+					c = m
+				}
+				out[i] = c
+			}
+			s["conditions"] = out
+		}
+		status = s
+	}
+	return []any{u.GetGeneration(), u.Object["spec"], status}
 }
 
 // keep picks the copy assembly keeps: from a list complete for its domain,
