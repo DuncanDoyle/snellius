@@ -131,10 +131,10 @@ func TestSliceFactsCountReadyPerPortName(t *testing.T) {
 	w := newEndpointsWorld(t, true, []runtime.Object{a, b, c, empty}, nil)
 	got := w.c.Snapshot().EndpointSlices
 	want := []SliceFact{
-		{Namespace: "shop", Service: "cart", Ports: []SlicePort{{"http", 8080}, {"grpc", 9000}}, Ready: []int{2, 2}, Total: 3, AddressType: "IPv4"},
-		{Namespace: "shop", Service: "cart", Ports: []SlicePort{{"http", 8080}, {"grpc", 9000}}, Ready: []int{0, 0}, Total: 1, AddressType: "IPv6"},
-		{Namespace: "shop", Service: "none", Ports: []SlicePort{{"http", 80}}, Ready: []int{0}, AddressType: "IPv4"},
-		{Namespace: "shop", Service: "single", Ports: []SlicePort{{"", 8080}}, Ready: []int{1}, Total: 1, AddressType: "IPv4"},
+		{Namespace: "shop", Service: "cart", Ports: []SlicePort{{Name: "http", Port: 8080}, {Name: "grpc", Port: 9000}}, Ready: []int{2, 2}, Total: 3, AddressType: "IPv4"},
+		{Namespace: "shop", Service: "cart", Ports: []SlicePort{{Name: "http", Port: 8080}, {Name: "grpc", Port: 9000}}, Ready: []int{0, 0}, Total: 1, AddressType: "IPv6"},
+		{Namespace: "shop", Service: "none", Ports: []SlicePort{{Name: "http", Port: 80}}, Ready: []int{0}, AddressType: "IPv4"},
+		{Namespace: "shop", Service: "single", Ports: []SlicePort{{Port: 8080}}, Ready: []int{1}, Total: 1, AddressType: "IPv4"},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("EndpointSlices %+v, want %+v", got, want)

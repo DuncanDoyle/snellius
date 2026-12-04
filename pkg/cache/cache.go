@@ -28,18 +28,14 @@ import (
 	"k8s.io/client-go/metadata"
 	toolscache "k8s.io/client-go/tools/cache"
 
+	"github.com/DuncanDoyle/snellius/internal/cachefacts"
 	"github.com/DuncanDoyle/snellius/pkg/kinds"
 	"github.com/DuncanDoyle/snellius/pkg/objects"
 	"github.com/DuncanDoyle/snellius/pkg/trigger"
 )
 
 // Access reports whether a kind can currently be read.
-type Access struct {
-	OK  bool   `json:"ok"`
-	Err string `json:"error,omitempty"`
-	// Denied marks an Err the API server returned as 403 Forbidden.
-	Denied bool `json:"denied,omitempty"`
-}
+type Access = cachefacts.Access
 
 // ListTimeout bounds every List call an informer makes, so a hung list ends
 // as a recorded failure instead of keeping old evidence alive.
@@ -764,9 +760,9 @@ func (c *Cache) Snapshot() *Snapshot {
 		RequestedNamespaces: slices.Clone(c.namespaces)}
 	var svcs []*serviceEntry
 	var eps []*sliceEntry
-	var p printer
+	var p cachefacts.Printer
 	acc, synced := c.walk(func(gvr schema.GroupVersionResource, o any) {
-		p.add(gvr, o)
+		p.Add(gvr, o)
 		if gvr == ProxyPodsGVR {
 			s.ProxyPods = append(s.ProxyPods, o.(*corev1.Pod))
 			return
@@ -781,9 +777,9 @@ func (c *Cache) Snapshot() *Snapshot {
 		case *appsv1.Deployment:
 			s.Deployments = append(s.Deployments, v)
 		case *corev1.Event:
-			s.Events = append(s.Events, eventFact(v))
+			s.Events = append(s.Events, cachefacts.EventFactOf(v))
 		case *metav1.PartialObjectMetadata:
-			s.CRDs = append(s.CRDs, crdMeta(v))
+			s.CRDs = append(s.CRDs, cachefacts.CRDMetaOf(v))
 		case *serviceEntry:
 			svcs = append(svcs, v)
 		case *sliceEntry:
@@ -816,7 +812,7 @@ func (c *Cache) Snapshot() *Snapshot {
 	if c.evf != nil {
 		s.EventDeltas, s.EventHistoryUnknown, s.EventsCapped = c.evf.view(s.TakenAt)
 	}
-	s.Source = p.finish(acc)
+	s.Source = p.Finish(acc.all, acc.byNS)
 	return s
 }
 
