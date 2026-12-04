@@ -1,6 +1,6 @@
 # Bundle library (E16): Design
 
-**Status:** r7, draft. r7 takes the two r6 findings (`reviews/design-codex-r6.md`): install detection with overlays (§6.2) and record status before Events checks (§5.3). Earlier: Reviews so far: `reviews/design-codex.md` (r1, 13 findings), `reviews/design-codex-r2.md` (N1–N8), `reviews/design-codex-r3.md` (7 findings), `reviews/design-codex-r4.md` (5 findings, keeps the scope), `reviews/design-codex-r5.md`. r5 fixed the r4 findings. r6 simplifies after r5: status decisions need `generation > 0` (§7.2), overlaid objects never decide (§6.2), Events lists pass the item checks before they are `Filtered` (§5.3), and a legacy match without a reason is undecided (§8.3), so there are four classes. r4 followed the parent's recommendation in D-157: ship the offline framework and decide only branches that need no ownership chain, no cross-read time join and no label-based proof. **The owner decides this scope (§17 question 1); it changes kgwctl 4c.4's acceptance.** Calls marked (our call) are open to change.
+**Status:** r8, draft. r8 follows `reviews/design-codex-r7.md`, whose two remaining items were overlay edge cases: `v0.10.0` has no overlay support, and every observation is a read (§10). r7 took the r6 findings (record status before Events checks, §5.3). Earlier: Reviews so far: `reviews/design-codex.md` (r1, 13 findings), `reviews/design-codex-r2.md` (N1–N8), `reviews/design-codex-r3.md` (7 findings), `reviews/design-codex-r4.md` (5 findings, keeps the scope), `reviews/design-codex-r5.md`. r5 fixed the r4 findings. r6 simplifies after r5: status decisions need `generation > 0` (§7.2), Events lists pass the item checks before they are `Filtered` (§5.3), and a legacy match without a reason is undecided (§8.3), so there are four classes. r4 followed the parent's recommendation in D-157: ship the offline framework and decide only branches that need no ownership chain, no cross-read time join and no label-based proof. **The owner decides this scope (§17 question 1); it changes kgwctl 4c.4's acceptance.** Calls marked (our call) are open to change.
 **Date:** 2026-12-04
 **Base:** `91e7d1c` (main after #77; the design adds no code)
 **Edge:** E16 (program file at kgateway-tooling `386d436`); asks from [snellius#74](https://github.com/DuncanDoyle/snellius/issues/74) and kgwctl Phase 4c design r5 §2 DD-1, §5.2, §7 (kgwctl D-037 … D-040)
@@ -47,7 +47,7 @@ KGWUI-004, 023, 024 and the proxy case of 021 are promoted in a later additive m
 | R5 | Any other branch, and every downstream check | "could not check", applied before dependent checks read the output and before roll-up |
 | R6 | Recorded findings, supplied by the caller | Per finding: changed, cleared offline, undecided offline, new offline, on the exact comparison key (§8) |
 | R7 | Any result | The Snellius module version; convergence `unknown`; install state never healthy |
-| R8 | Plain observations, no archive | The same run; overlaid objects read "could not check" until kgwctl Phase 5 |
+| R8 | Plain observations (reads), no archive | The same run. Overlays are not supported in this release (§10) |
 
 ## 3. Placement (D-151)
 
@@ -101,9 +101,6 @@ type Observation struct {
 	// Source names the read, such as a bundle path; List is the ID of the
 	// list it belongs to, or "" for an independent read.
 	Source, List string
-	// Overlay marks an object the caller changed rather than read. In
-	// v0.10.0 an overlaid object never supports a decision (§6.2).
-	Overlay bool
 	// Observed is when it was read; zero when the source does not say,
 	// as in every v0.2.1 bundle.
 	Observed Window
@@ -182,7 +179,7 @@ Record statuses: `denied` → `Denied`; `failed`, `timeout`, `dropped` → `Fail
 
 ### 5.4 Provenance, duplicates and conflicts
 The writer reads some objects twice: controller Deployments in `install/` and `workloads/`, GatewayClasses in `install/` and `resources/`.
-- **Same object.** Two non-overlay observations of one group, kind, namespace and name are one object when both carry a non-empty UID and `resourceVersion` and these are equal. An overlay observation is never merged with a read: the object keeps both and is marked overlaid (§6.2). When either tuple is empty, as in the writer's Namespace files, which hold only name and labels, the observations are one object only if their content is equal (for Namespaces: name and labels). Two empty tuples are never equal by themselves (review r3 #4).
+- **Same object.** Two observations of one group, kind, namespace and name are one object when both carry a non-empty UID and `resourceVersion` and these are equal. When either tuple is empty, as in the writer's Namespace files, which hold only name and labels, the observations are one object only if their content is equal (for Namespaces: name and labels). Two empty tuples are never equal by themselves (review r3 #4).
 - **Conflict.** Otherwise the object is **conflicted**. Assembly keeps the copy from the list that is complete for its domain, else the `workloads/` or `resources/` copy. Every branch whose subject or prerequisite touches a conflicted object reads "could not check".
 - **Complete populations stay closed.** An observation that names no list, or another list, never enters a population another list declared complete. If a complete list lacks an object an independent read holds, the object is conflicted and that list no longer counts as complete.
 
@@ -205,12 +202,8 @@ The writer reads some objects twice: controller Deployments in `install/` and `w
 ### 6.2 Identifying the controller Deployment (reviews r3 #1, #7; r4 #5)
 005 and the controller case of 021 need the install's controller Deployment, and nothing else. They need no ownership chain: no class, Gateway or route edge, and no competing-install population. The rule is stated on `offline.Input`, so the archive path and the plain-input path are the same. The Deployment is identified when all hold:
 1. **Selected.** `Input.Installs` lists the install by namespace and Deployment name (`InstallScope{Namespace, Deployment, Chosen}`). `frombundle` fills it from the manifest's `Scope.Installs`, `chosen` either `flag` (`--install`) or `detected`. A plain-input caller fills it itself with what it selected. An install the engine detects but `Input.Installs` does not list reads "could not check" with a note. `InstallsOmitted` above 0 does not block the listed installs; it only means others may exist, so the result says so. Incomplete writer detection works the same way.
-2. **Observed and unconflicted.** At least one observation of the Deployment exists, none is an overlay, and the object is not conflicted (§5.4). A read counts: one in a `Complete` Deployments list of its namespace, or an independent read (`List == ""`), such as `install/<ns>/<name>.yaml` or a caller's own get.
+2. **Observed and unconflicted.** At least one observation of the Deployment exists, and the object is not conflicted (§5.4). Every observation is a read: one in a `Complete` Deployments list of its namespace, or an independent read (`List == ""`), such as `install/<ns>/<name>.yaml` or a caller's own get.
 3. **Matched.** The engine's pack detector detects an install whose Deployment has that UID.
-
-**Overlays (review r5).** In `v0.10.0` an overlaid object never supports a decision: every branch that reads an object with an overlay observation reads "could not check", and its subject is never assessed. An overlay may change spec while it keeps an old status, so a status-based decision on it would read stale status as current. Assembly still accepts overlays, so a Phase 5 caller can build a snapshot. Overlay decisions come with kgwctl Phase 5, with their own rule for invalidating status the overlay makes stale.
-
-**Install detection with overlays (review r6).** The engine's install detection runs on the read (non-overlay) copy of each Deployment and Pod, so an overlay can neither add nor remove an install. A selected install (rule 1) whose controller Deployment exists only as an overlay, or whose detection would differ on the overlay copy (for example, an overlay that removes the controller selector label), is reported in the result as "could not check", with a note. It is never silently dropped and never reported as absent.
 
 The install ID in the result is the engine's, which is the same form kgwctl records (`<namespace>.<name>`).
 
@@ -333,7 +326,7 @@ The assessed keys stay unexported inside `Result`; only `Compare` reads them. Th
 |---|---|
 | changed | the exact key matches a decided finding; severity differs, or both reason tokens are present and differ |
 | cleared offline | the exact key (code, branch, subject, meaning key) is not among the decided findings, **and** that exact key was assessed in this run |
-| undecided offline | any other recorded entry: branch could not check, subject not assessed, conflicted or overlaid, key missing or ambiguous; and a legacy match (§8.1) with the same severity and no recorded reason token, whose reason cannot be compared (reviews r4 #4, r5) |
+| undecided offline | any other recorded entry: branch could not check, subject not assessed or conflicted, key missing or ambiguous; and a legacy match (§8.1) with the same severity and no recorded reason token, whose reason cannot be compared (reviews r4 #4, r5) |
 | new offline | a decided finding whose key no recorded entry has |
 
 A match with the same severity and the same reason token is no difference. There are four classes; kgwctl renders no other.
@@ -343,8 +336,14 @@ The "cleared offline" acceptance case: a recorded 005 for an identified, unconfl
 ## 9. Version
 `Version()` reads the build info: the main module's version when the binary is Snellius, else the `github.com/DuncanDoyle/snellius` dependency's version, else `version.Version`, else `unknown`.
 
-## 10. Plain observations (kgwctl Phase 5)
-`offline.Input` takes observations and list outcomes directly. A live baseline does not come from `cache.ListOnce`, whose snapshot holds transformed facts. The caller lists raw objects, gives each list an ID and outcome, and declares its selected installs in `Input.Installs`. Read observations decide as in §6.2. Overlaid objects are marked `Overlay` and never decide in `v0.10.0` (§6.2). Tests: plain lists with a declared install decide 005 and 021; the same input with the controller Deployment overlaid reads "could not check" for both and still assembles; an overlay that changes spec while it keeps the old status reads "could not check". Overlay decisions come with kgwctl Phase 5.
+## 10. Plain observations; no overlays in this release
+`offline.Input` takes observations and list outcomes directly. Every observation is a read. A live baseline does not come from `cache.ListOnce`, whose snapshot holds transformed facts. The caller lists raw objects, gives each list an ID and outcome, and declares its selected installs in `Input.Installs`. Observations decide as in §6.2. Test: plain lists with a declared install decide 005 and 021.
+
+**Overlays are not supported in `v0.10.0`** (review r7). They come with kgwctl Phase 5 as an additive API change, with their own design note. That note must settle:
+1. **Status invalidation.** An overlay can change spec while it keeps the old status; which status-based decisions it invalidates.
+2. **Detection.** Whether install detection reads the read copy or the overlay copy, and what happens when they differ (for example, an overlay that removes the controller selector label).
+3. **Install identity for overlay-only objects.** How a selected install is identified when its controller Deployment exists only as an overlay.
+4. **Pinned matching.** How `Options.Pinned` matches an install whose identity the overlay changes.
 
 ## 11. Writer fields: a cross-repo request to propose (D-155)
 
@@ -391,10 +390,10 @@ Built cases: one omitted workload namespace; one missing proxy replica record; o
 - 005: not ready and scaled to zero decide; a recorded 005 on a now-ready Deployment with current status clears (acceptance case); `generation: 2` with `observedGeneration: 1`, and `generation: 0` with `observedGeneration: 0`, read could not check and do not clear, even when the old status shows all replicas ready; `spec.replicas: 0` with stale status still decides "scaled to 0"; a conflicted Deployment reads could not check; an install `Input.Installs` does not list reads could not check; `InstallsOmitted` above 0 still decides the listed installs; `writer/clean` decides 005.
 - 021 controller: the deadline reason with one ready replica and current status decides; `generation: 2` with `observedGeneration: 1` and an old `ProgressDeadlineExceeded` reads could not check; zero ready replicas give no finding; a pack with a custom process source reads could not check and a recorded 021 stays undecided (§6.3); a recorded 021 clears only on its exact key.
 - Comparison: exact keys; a legacy 005 with the same severity and no reason token is undecided offline, not changed; a legacy 005 on a now-ready Deployment with current status clears; a legacy 005 with a different severity is changed; any other code's recorded entry is undecided; the reason token comes from `Finding.Compare`.
-- Plain inputs (§6.2, §10): a declared install with read observations decides 005 and 021; with the controller Deployment overlaid, both read could not check, a recorded 005 stays undecided, and assembly still succeeds; an overlay that removes the controller selector label leaves the selected install in the result as could not check, not absent; an install whose controller Deployment exists only as an overlay reads could not check.
+- Plain inputs (§6.2, §10): a declared install in `Input.Installs` with its controller Deployment from a complete list or an independent read decides 005 and 021; an install the caller does not declare reads could not check.
 - Generation: `metadata.generation` 0 or missing reads could not check for status-based decisions; `spec.replicas: 0` still decides "scaled to 0".
 - Discovery: per-resource fallback; lower-version objects visible; unknown groups in the Catalog.
-- Overlay (§10); a downstream check with a `Hold` reads could not check; two runs on the same input are equal.
+- A downstream check with a `Hold` reads could not check; two runs on the same input are equal.
 - Assembly against the informer path: equal facts and `Source` fingerprint.
 - Boundary: only `frombundle` imports kgwbundle; `pkg/offline` imports no client-go client package.
 - #79 (§12).
