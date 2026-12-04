@@ -362,7 +362,7 @@ func (c *Cache) informer(client any, example runtime.Object, list toolscache.Lis
 // New creates the informers. Nothing runs until Start.
 func New(cfg Config) *Cache {
 	c := &Cache{now: cfg.Now, changes: cfg.Changes, dyn: map[schema.GroupVersionResource][]tracked{}, listOnly: map[schema.GroupVersionResource]bool{},
-		namespaces: normalize(cfg.Namespaces)}
+		namespaces: cachefacts.Namespaces(cfg.Namespaces)}
 	if c.now == nil {
 		c.now = time.Now
 	}
@@ -393,11 +393,11 @@ func New(cfg Config) *Cache {
 		pods := cfg.Kube.CoreV1().Pods(ns)
 		t := c.informer(cfg.Kube, &corev1.Pod{},
 			func(ctx context.Context, o metav1.ListOptions) (runtime.Object, error) {
-				o.LabelSelector = sel.String()
+				o.LabelSelector = cachefacts.LabelSelector(sel)
 				return pods.List(ctx, o)
 			},
 			func(ctx context.Context, o metav1.ListOptions) (watch.Interface, error) {
-				o.LabelSelector = sel.String()
+				o.LabelSelector = cachefacts.LabelSelector(sel)
 				return pods.Watch(ctx, o)
 			})
 		t.namespace = ns
@@ -414,11 +414,11 @@ func New(cfg Config) *Cache {
 		for _, sel := range cfg.DeploymentSelectors {
 			t := c.informer(cfg.Kube, &appsv1.Deployment{},
 				func(ctx context.Context, o metav1.ListOptions) (runtime.Object, error) {
-					o.LabelSelector = sel.String()
+					o.LabelSelector = cachefacts.LabelSelector(sel)
 					return deploys.List(ctx, o)
 				},
 				func(ctx context.Context, o metav1.ListOptions) (watch.Interface, error) {
-					o.LabelSelector = sel.String()
+					o.LabelSelector = cachefacts.LabelSelector(sel)
 					return deploys.Watch(ctx, o)
 				})
 			t.namespace = ns
@@ -446,16 +446,6 @@ func New(cfg Config) *Cache {
 		}
 	}
 	return c
-}
-
-// normalize deduplicates and sorts namespaces, dropping empty names; nil when none is left.
-func normalize(namespaces []string) []string {
-	out := slices.DeleteFunc(slices.Clone(namespaces), func(ns string) bool { return ns == "" })
-	slices.Sort(out)
-	if out = slices.Compact(out); len(out) == 0 {
-		return nil
-	}
-	return out
 }
 
 // scopes returns the namespaces a namespaced input is read in: all of them when cluster-wide.
