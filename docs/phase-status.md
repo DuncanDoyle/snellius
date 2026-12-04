@@ -6,18 +6,19 @@ Base: 91e7d1c
 Author: anthropic (claude-opus-5-5) wrote the design and plan; the code author is recorded when implementation starts
 Advisory: none
 Docs: docs/phases/bundle-library/
-Status: design and plan drafted 2026-12-04 on branch `duncandoyle/bundleLibrary` (D-150 … D-156, proposed). Waiting on the cross-model design review and owner approval; no code before approval. Phase 9's design is pending owner approval on its own branch (`duncandoyle/phase9Design`, `6bdfd5d`; D-139 … D-147, edge E17); this file tracks the bundle library until that branch merges.
+Status: design and plan r2 on branch `duncandoyle/bundleLibrary` (D-150 … D-157, proposed). The Codex design review (reviews/design-codex.md, 13 findings) is accepted in full by the parent session and taken in r2, with the parent ruling D-157. Waiting on owner approval; no code before approval. Phase 9's design is pending owner approval on its own branch (`duncandoyle/phase9Design`, `6bdfd5d`; D-139 … D-147, edge E17); this file tracks the bundle library until that branch merges.
 
 ### Queue
-- [ ] Q0 cross-model review of design + plan, triage, owner approval (incl. the four open questions, design §17) ← CURRENT
-- [ ] Q1 (step 1) snellius#79: `walk` reads each informer's access once (D-156)
-- [ ] Q2 (step 2) `cache.Assemble`, `Access.NotCollected`, `AvailNotCollected`
-- [ ] Q3 (step 3) offline mechanism in `pkg/health` and the safety net
-- [ ] Q4 (step 4) offline rules for every core and kgateway pack check (design §7.2)
-- [ ] Q5 (step 5) `pkg/offline`: input, build, run, result, version, join tolerance
-- [ ] Q6 (step 6) `offline.Compare`, four difference classes
-- [ ] Q7 (step 7) `pkg/offline/frombundle` on kgwbundle `v0.2.1`, every conformance fixture
-- [ ] Q8 (step 8) README offline example, findings and documentation notes
+- [x] Q0a cross-model design review (reviews/design-codex.md): 13 findings accepted; r2 written
+- [ ] Q0 owner approval of design r2 and plan (incl. the four open questions, design §17) ← CURRENT
+- [ ] Q1 (step 1) snellius#79: `walk` observes each informer's access once (D-156)
+- [ ] Q2 (step 2) transforms to `internal/cachefacts`; `Access.NotCollected`, `ModeOffline`, `AvailNotCollected`
+- [ ] Q3 (step 3) vertical slice: assembly → engine in offline mode → compare, on `writer/clean`
+- [ ] Q4 (step 4) `frombundle` coverage, every conformance fixture plus three built cases
+- [ ] Q5 (step 5) decide-now status branches 002, 014, 017, 005 with comparison keys
+- [ ] Q6 (step 6) KGWUI-004 and 023 with assessed subjects
+- [ ] Q7 (step 7) KGWUI-024 withheld branch with the expected-Pod rule
+- [ ] Q8 (step 8) remaining tests; README offline example, findings and documentation notes
 - [ ] Q9 phase review, close, release gate, tag `v0.10.0`, program E16 update, kgwctl notice
 
 ### Exit gates
@@ -79,7 +80,7 @@ To propose after approval (design §11): one `cross-repo` issue in kgwctl for li
 - (P4) Move engine's rule-set fallbacks and the Gateway CRD table behind the pack (D-128, program open question 3)
 
 ## Notes
-- 2026-12-04: this file was reset from Phase 8 to the bundle library. Phase 8 closed 2026-11-25 (phases/phase-8/phase-8-complete.md); tags `v0.9.0` (Phase 8), `v0.9.1`, `v0.9.2` (UI round 0.9.2, D-148) and `v0.9.3` exist on main. Decision numbers: main ends at D-149, the Phase 9 branch uses D-139 … D-147, the bundle library uses D-150 … D-156.
+- 2026-12-04: this file was reset from Phase 8 to the bundle library. Phase 8 closed 2026-11-25 (phases/phase-8/phase-8-complete.md); tags `v0.9.0` (Phase 8), `v0.9.1`, `v0.9.2` (UI round 0.9.2, D-148) and `v0.9.3` exist on main. Decision numbers: main ends at D-149, the Phase 9 branch uses D-139 … D-147, the bundle library uses D-150 … D-157.
 - Bundle library tag order (D-150): `v0.10.0` ships before Phase 9; Phase 9 becomes `v0.11.0` (its design still says `v0.10.0`).
 - 2026-11-25: xdsview Phase 9 (E15, snellius#70): Snellius review posted (1 P1, 2 P2, 3 P3); xdsview accepted all six. For Phase 12: `Dependencies(block).Objects` is `[]Dependent{Object, Kind}`; new gaps `policyRecord`, dropped Compose claims and `gatewaySource` (a consumer may close it with its captured Gateway; ListenerSet listeners show the gap); ambiguous candidates complete; `kgateway.Names()` names its checked minors; an empty `Gaps` means every expected input is attributed. Lands in xdsview `v0.7.0`. Update 2026-11-25: `Dependencies` is fail-closed. On the kgateway OSS corpus these always give gaps: routes whose names read several ways without `route_source` metadata, listeners without Gateway metadata (close with the captured Gateway), static bootstrap listeners, non-HCM network filters, mirror clusters. Expect Phase 12 to withhold more than it shows until kgateway emits route source metadata. Gap gains `Slot`, `Level`, `Cluster` (xdsview design §5, branch `duncandoyle/phase9`). Confirmed at xdsview `a348b52` (2026-11-26, snellius#70; one P2: direct-response route action needs an input). Phase 12 rules from that review: add the captured Gateway to every block (bootstrap inputs add no object); closing `gatewaySource` also requires every ListenerSet on that Gateway; never render raw `Metadata`, index warnings or any part of a withheld block; never pass hidden HTTPRoutes to `Query.Known`; review result changes at each xdsview bump. Phase 8 design §9 still names `origin.Policies` and `v0.5.0`: update at the Phase 12 design.
 - 2026-11-25: snellius#68 (from xdsview, E14): make "Config accepted" also require no KGWUI-025 or 026, or reword it; optional proxy-only version differences. User ruling 2026-11-25: keep the "Config accepted" label, show it only when 001, 024, 025 and 026 are all absent, no tooltip; document in the docs and site that Snellius does not compare config versions, so a connected proxy on old config still reads as accepted. Version differences wait for Phase 12. After the `v0.9.0` tag. Program read at kgateway-tooling `70fda55`.

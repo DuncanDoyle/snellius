@@ -1908,68 +1908,85 @@ Measured on the reference machine, 5 runs per world:
 
 **Consequences:** Phase 9 ships as `v0.11.0`; its design's "Ships as" line changes when it is approved. The exported contract is listed in design §14.
 
-## D-151 — `cache.Assemble` builds offline snapshots; `pkg/offline` holds the rest (2026-12-04, bundle library design)
-**Status:** proposed
+## D-151 — Shared snapshot transforms; private offline assembly; one kgwbundle importer (2026-12-04, bundle library design r2)
+**Status:** proposed; amended in r2 after `phases/bundle-library/reviews/design-codex.md` #9
 
-**Context:** An offline run needs the same snapshot a live one-shot gives: the same Pod and Deployment selectors, Service, EndpointSlice and Event facts, CRD metadata and fingerprint. Those transforms are unexported in `pkg/cache`. Phase 5 of kgwctl also needs the run without an archive.
+**Context:** An offline run needs the same snapshot facts a live one-shot gives: Pod and Deployment selection, Service, EndpointSlice and Event facts, CRD metadata and fingerprint. Those transforms are unexported in `pkg/cache`. r1 exported `cache.Assemble`, whose contract is not settled and which no consumer needs. `ListOnce` returns transformed facts, so it cannot be an overlay baseline.
 
-**Decision:** `pkg/cache` gains `Assemble(cfg, lists, at)`, which applies the cache's own transforms to lists a caller supplies, with `ModeOffline`. `pkg/offline` holds the input, the run, the result and the differences, with no archive import. `pkg/offline/frombundle` is the only package that imports kgwbundle.
+**Decision:** The transforms move to `internal/cachefacts`, used by the informers and by offline assembly. Assembly is unexported in `pkg/offline`. `pkg/offline` holds the input, the run, the result and the comparison, with no archive import. `pkg/offline/frombundle` is the only package that imports kgwbundle. The tagged contract is `pkg/offline`, `frombundle.Input` and the comparison key; `Access.NotCollected`, `ModeOffline`, `AvailNotCollected`, `Offline` wiring fields and `Finding.CompareKey` are exported wiring, not contract.
 
-**Alternatives:** `ListOnce` over client-go fake clients (test code in production; fakes ignore the Events field selector; an error cannot say "not collected"); one `pkg/bundle` (clashes with kgwctl's `pkg/bundle`; Phase 5 has no archive); building the snapshot in `pkg/offline` (copies the cache transforms).
+**Alternatives:** an exported `cache.Assemble` (r1; unsettled contract); `ListOnce` over client-go fake clients (test fakes in production; they ignore the Events field selector; an error cannot say "not collected"); one `pkg/bundle` (clashes with kgwctl's `pkg/bundle`); building facts in `pkg/offline` (copies the transforms).
 
-**Consequences:** A test compares `Assemble` with `ListOnce` over the same objects. A boundary test keeps kgwbundle in `frombundle` and client-go clients out of `pkg/offline`.
+**Consequences:** The transform move keeps the existing cache tests and fingerprints unchanged. A boundary test keeps kgwbundle in `frombundle` and client-go clients out of `pkg/offline`. A Phase 5 overlay lists raw objects itself.
 
-## D-152 — Not proven complete reads "not collected", never empty (2026-12-04, bundle library design)
-**Status:** proposed
+## D-152 — Positive evidence kept; absence only from proven-complete listing domains (2026-12-04, bundle library design r2)
+**Status:** proposed; amended in r2 after review #3, #4, #10, #11
 
-**Context:** kgwbundle `v0.2.1` records no list outcome: an empty resource list writes no item, so "no record" can mean "none" or "not listed" (kgwctl Phase 4c design §5.2). kgwctl D-037 and D-040 say missing data never reads as clean.
+**Context:** kgwbundle `v0.2.1` records no list outcome: an empty resource list writes no item, so "no record" can mean "none" or "not listed" (kgwctl Phase 4c design §5.2). kgwctl D-037 and D-040 say missing data never reads as clean. r1 dropped usable objects of incomplete lists, folded three namespace domains into one bound, missed several manifest clipping counters, and replayed failed discovery as "not served".
 
-**Decision:** `cache.Access` gains `NotCollected`. An input reads OK only on positive evidence: a usable workload list file per namespace (the writer writes empty lists), or a resource kind with at least one record, all usable, in a whole manifest with the `resources` collector `ok` and no failed record on its path. Everything else reads not collected, denied or failed, with its reason. A check whose input is not collected reads "could not check" (`AvailNotCollected`), not KGWUI-008. Format 0 inputs in `Missing()` read not collected.
+**Decision:**
+- Objects from usable items always enter the snapshot. Completeness only decides whether absence means "none".
+- Three domains stay apart: the resource bound (`-n`, never a filter), per-input listing domains, and per-install discovery scope.
+- A manifest is whole only when every omission counter (including `WorkloadNamespacesOmitted`, `InstallsOmitted` and the discovery-scope counters) is 0, `MemberLimit` is present with no refusals, it is not truncated, finalization is `complete`, and `Metadata(ManifestFile).Clipped` is false.
+- Complete in `v0.2.1`: a validated workload `List` file per namespace; Namespaces only for a proven population; a resource kind with at least one record, all usable, in a whole manifest with the `resources` collector `ok`; proxy Pods when the inventory is valid, `ok`, reconciled with the listed replicas, and only in its own domain.
+- Discovery maps client-free to served, absent or unknown per group version; unknown kinds stay in the served list with lists not collected.
+- A not-collected input gives `AvailNotCollected`, not KGWUI-008.
 
-**Alternatives:** treat a served registry kind as empty when the `resources` collector is `ok` (relies on writer behaviour the bundle does not record; open question 1 of the design); read the recorded check report's "cluster access" result (mixes capture-time evidence into the recompute).
+**Alternatives:** treat a served registry kind as empty when the `resources` collector is `ok` (relies on writer behaviour the bundle does not record; open question 1); read the recorded "cluster access" result (mixes capture-time evidence into the recompute).
 
-**Consequences:** On `v0.2.1` bundles, checks over kinds with no objects read "could not check". Design §11 proposes list outcomes to kgwctl, which lift this.
+**Consequences:** On `v0.2.1` bundles, conclusions over kinds with no objects read "could not check". Design §11 proposes list outcomes to kgwctl.
 
-## D-153 — One offline run, and each check declares what one snapshot proves (2026-12-04, bundle library design)
-**Status:** proposed (owner input 2 on snellius#74; kgwctl Phase 4c design §7)
+## D-153 — One offline run, evaluated in offline mode, with one assessment (2026-12-04, bundle library design r2)
+**Status:** proposed (owner input 2 on snellius#74; kgwctl Phase 4c design §7); amended in r2 after review #5, #7, #8, #9
 
-**Context:** Holds and grace periods decide over time. History branches count growth or Event deltas. A single pass today reads held items as pending, and a check that reads another check's held output, such as KGWUI-018, can read OK in that pass.
+**Context:** Holds and grace periods decide over time; history branches count growth or Event deltas. r1 classified results after `Compute` and exported the raw model, so a renderer could show green where the result said "could not check". r1's four check classes did not describe real branches.
 
-**Decision:** An offline run fixes `Now` and the clock at the manifest end, uses a fresh engine and computes once. Each check implements `health.OfflineChecker` with a class: instant, held, history or mixed. Offline, held items become `Unestablished` entries ("corroborated, not established") with the evidence that would establish them, and history branches call `CouldNotCheck`; instant branches still decide. A result that is pending, holds, has undecided branches, or comes from a check without a rule never reads clean.
+**Decision:** An offline run fixes `Now` and the clock at the manifest end, uses a fresh engine and computes once. `engine.Config.Offline` carries offline mode into `health.Evaluate`. Each registered check has an unexported branch matrix entry: decide-now or could-not-check, with prerequisite, positive evidence and unknown path. A decide-now branch marks the subjects it assessed. Any could-not-check branch, any check without an entry (every downstream check), and any pending or holding result never reads clean, and the roll-up never reads an offline install as healthy. No raw model is exported.
 
-**Alternatives:** use creation times as first sight (still not proof for a hold, and a generation change resets it); one engine-wide "offline means pending" rule (loses the evidence and the instant branches of mixed checks); a separate offline engine (two copies of the rules).
+**Alternatives:** classify after `Compute` (two assessments); export the class metadata for downstream checks (unsettled; no consumer needs it); use creation times as first sight (not proof for a hold).
 
-**Consequences:** A test requires an offline rule for every core and pack check. Downstream checks without one read "could not check" offline. Live behaviour does not change.
+**Consequences:** A test requires a matrix entry for every registered check and code. Live behaviour does not change.
 
-## D-154 — Recorded and recomputed findings stay apart, in four difference classes (2026-12-04, bundle library design)
-**Status:** proposed (owner input 1 on snellius#74; kgwctl Phase 4c design §7)
+## D-154 — Comparison per finding on a comparison key (2026-12-04, bundle library design r2)
+**Status:** proposed (owner input 1 on snellius#74; kgwctl Phase 4c design §7); amended in r2 after review #1, #2
 
-**Context:** A bundle holds the check report from capture time, written by kgwctl in its own schema. The offline run uses this Snellius version on the same evidence.
+**Context:** A bundle holds the check report from capture time, in kgwctl's schema. r1 cleared a recorded finding when its check decided as a whole, but one check can decide one branch or subject and not another (KGWUI-024 `withheld` and `released`; KGWUI-023 with a missing route list). Finding IDs rank siblings, so an ID can move to another condition.
 
-**Decision:** The result keeps recomputed findings, unestablished entries and the recorded findings in separate lists. `offline.Compare` matches by install and finding ID and gives changed, cleared offline (only when every check owning the code decided), undecided offline, and new offline. The caller supplies recorded findings, because kgwctl owns the report schema.
+**Decision:** Recorded and recomputed findings stay in separate lists. Matching uses a comparison key: install, code, branch, subject and a meaning key, computed before IDs are ranked (`health.Finding.CompareKey`). Equality is severity plus a reason token. A recorded finding clears only when the run assessed its branch and subject with complete inputs. A recorded entry without enough identity is undecided, never cleared; legacy reports match on code and resource only where design §8.1 says so. The caller supplies recorded findings; `Difference` links an undecided entry to its `Unestablished` entry.
 
-**Alternatives:** Snellius parses kgwctl's report (couples Snellius to another tool's output schema); merge both lists with a source label (hides that the engine versions differ).
+**Alternatives:** match on finding ID (moves between siblings); check-wide clearing (r1); Snellius parses kgwctl's report (couples Snellius to another tool's schema).
 
-**Consequences:** Bundle mode later needs typed recorded findings; design §11 asks kgwbundle for them.
+**Consequences:** kgwctl reports should record the comparison key (design §11). Until they do, most recorded findings read undecided.
 
-## D-155 — Join tolerance from the capture span; writer accounting proposed to kgwctl (2026-12-04, bundle library design)
-**Status:** proposed
+## D-155 — Join tolerance from the capture span; expected Pods; writer accounting proposed (2026-12-04, bundle library design r2)
+**Status:** proposed; amended in r2 after review #6, #10
 
-**Context:** Checks join metrics or proxy stats with objects. In `v0.2.1`, `capturedAt` is staging time, not read time, so two reads can only be bounded by the run's start and end.
+**Context:** Checks join metrics with objects. In `v0.2.1`, `capturedAt` is staging time, not read time. A usable scrape can still be incomplete evidence: a missing Pod, or a missing signal family.
 
-**Decision:** Offline joins are allowed when the capture span (manifest end minus start) is within a tolerance, 30 s by default (the live metrics max age at the default interval). Above it, the joined values are unavailable and their checks read "could not check". Design §11 proposes, as one `cross-repo` issue after owner approval, list outcomes per kind and namespace, read times per item, and typed recorded findings, all additive to format 1.
+**Decision:** A metrics negative decides only when every expected ready controller Pod (joined by namespace, Pod and UID to the inventory) has a usable value with the signal present, and the capture span is within the tolerance, 30 s by default. A missing or reversed capture time proves nothing. A positive value decides on its own. Design §11 proposes, as one `cross-repo` issue after owner approval: list outcomes per kind and namespace that keep `denied`, read windows per list and item, comparison keys in the check report, and typed recorded findings. `offline.List` and `PodText` already carry an `Observed` window, so those fields need no new input shape.
 
-**Alternatives:** trust `capturedAt` as read time (it is not); never join offline (KGWUI-001 and 024 would never decide).
+**Alternatives:** trust `capturedAt` as read time (it is not); never join offline (KGWUI-024's acceptance case could not pass).
 
-**Consequences:** Long captures decide fewer metric checks until the writer records read times.
+**Consequences:** Long captures and missing scrapes leave KGWUI-024's negative undecided.
 
-## D-156 — `walk` reads each informer's access once (2026-12-04, snellius#79)
-**Status:** proposed (kgwctl request)
+## D-156 — `walk` observes each informer's access once (2026-12-04, snellius#79)
+**Status:** proposed (kgwctl request); amended in r2 after review #13
 
 **Context:** `(*Cache).walk` reads an informer's access for `Access`, then again for `Synced`. An informer that syncs in between gives `Synced` true while its kind still reads loading. kgwctl hit it in CI. Present in `v0.9.0` … `v0.9.3`.
 
-**Decision:** Read each informer's access once per walk and derive both values from it, for served kinds, Pods and Deployments, as Namespaces already do.
+**Decision:** Observe each informer's access once per walk and derive both values from it, for served kinds, Pods and Deployments. `Synced` comes from each required informer's observed state, not from the aggregate `Access`, which can hide one.
 
 **Alternatives:** document the race (consumers rely on one pass being consistent).
 
-**Consequences:** Ships in `v0.10.0`. A test with an informer whose sync state flips between calls checks the invariant.
+**Consequences:** Ships in `v0.10.0`. Tests: a flipping `HasSynced`; a scoped or multi-selector input with one denied and one loading informer; list mode with a failed required informer; `Snapshot` and `Fingerprint` each on their own walk.
+
+## D-157 — `v0.10.0` decides only what the branch matrix proves (2026-12-04, bundle library design r2)
+**Status:** proposed (parent ruling, 2026-12-04, after `phases/bundle-library/reviews/design-codex.md`)
+
+**Context:** The design review found branches r1 had not modelled: KGWUI-001's restart hold, KGWUI-011 and 012's computed triggers, KGWUI-016's verifier path, KGWUI-022's suppression, KGWUI-008's other producers, KGWUI-002 from `backend status`, KGWUI-018's dependency on held entries. Modelling all of them would delay kgwctl 4c.4.
+
+**Decision:** Only branches whose offline semantics the matrix proves decide in `v0.10.0`: at minimum kgwctl 4c.4's acceptance set (KGWUI-004, 023 as corroborated, 024's withheld branch), plus the instant branches 002 (resource status), 005, 014, 017 and 021. Every other branch, KGWUI-018 included, reads "could not check". The matrix still lists every registered check and branch, each with its prerequisite and positive evidence.
+
+**Alternatives:** model every branch now (r1's direction; slower and riskier); decide only the acceptance set (drops instant status findings the matrix proves cheaply).
+
+**Consequences:** Promoting a branch later is additive: a matrix row, its tests and a release note. Narrowing what decides is a decision entry.
