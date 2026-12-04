@@ -162,8 +162,8 @@ func checkItems(objs []*unstructured.Unstructured, gk objects.GroupKind, ns stri
 	return ""
 }
 
-// stateOf maps the record statuses of an unusable item to a list state (design
-// §5.3): denied first, then failed, timeout or dropped; anything else is not collected.
+// stateOf maps the record statuses of an unusable item to a list state (design §5.3).
+// It runs only when the member is unusable: denied wins, then failed, timeout or dropped.
 func stateOf(b *kgwbundle.Bundle, p string) offline.ListState {
 	st := offline.NotCollected
 	for _, r := range b.Records(p) {
