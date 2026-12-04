@@ -3,7 +3,6 @@ package cache
 import (
 	"context"
 	"slices"
-	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -11,6 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/metadata"
 
+	"github.com/DuncanDoyle/snellius/internal/cachefacts"
 	"github.com/DuncanDoyle/snellius/pkg/objects"
 )
 
@@ -22,48 +22,12 @@ var CRDsKind = objects.GroupKind{Group: "apiextensions.k8s.io", Kind: "CustomRes
 
 // Annotations the Gateway API bundle sets on each of its CRDs.
 const (
-	BundleVersionAnnotation = "gateway.networking.k8s.io/bundle-version"
-	ChannelAnnotation       = "gateway.networking.k8s.io/channel"
+	BundleVersionAnnotation = cachefacts.BundleVersionAnnotation
+	ChannelAnnotation       = cachefacts.ChannelAnnotation
 )
 
-// gatewayAPIGroups are the API groups whose CRDs the cache keeps.
-var gatewayAPIGroups = []string{"gateway.networking.k8s.io", "gateway.networking.x-k8s.io"}
-
 // CRDMeta is the metadata of one Gateway API CRD.
-type CRDMeta struct {
-	Name, Group, BundleVersion, Channel string
-}
-
-// crdGroup is the group part of a CRD name, "<plural>.<group>".
-func crdGroup(name string) string {
-	_, g, _ := strings.Cut(name, ".")
-	return g
-}
-
-func gatewayCRD(name string) bool { return slices.Contains(gatewayAPIGroups, crdGroup(name)) }
-
-// stripCRD keeps the name, identity and the two bundle annotations.
-func stripCRD(o any) (any, error) {
-	m, ok := o.(*metav1.PartialObjectMetadata)
-	if !ok {
-		return o, nil
-	}
-	out := &metav1.PartialObjectMetadata{TypeMeta: m.TypeMeta,
-		ObjectMeta: metav1.ObjectMeta{Name: m.Name, UID: m.UID, ResourceVersion: m.ResourceVersion}}
-	for _, k := range []string{BundleVersionAnnotation, ChannelAnnotation} {
-		if v, ok := m.Annotations[k]; ok {
-			if out.Annotations == nil {
-				out.Annotations = map[string]string{}
-			}
-			out.Annotations[k] = v
-		}
-	}
-	return out, nil
-}
-
-func crdMeta(m *metav1.PartialObjectMetadata) CRDMeta {
-	return CRDMeta{Name: m.Name, Group: crdGroup(m.Name), BundleVersion: m.Annotations[BundleVersionAnnotation], Channel: m.Annotations[ChannelAnnotation]}
-}
+type CRDMeta = cachefacts.CRDMeta
 
 // crdInformer watches CRD metadata and keeps only the Gateway API groups.
 // The API server cannot select CRDs by group, so the filter runs client-side.
@@ -75,7 +39,7 @@ func (c *Cache) crdInformer(md metadata.Interface) tracked {
 			if err != nil {
 				return nil, err
 			}
-			l.Items = slices.DeleteFunc(l.Items, func(m metav1.PartialObjectMetadata) bool { return !gatewayCRD(m.Name) })
+			l.Items = slices.DeleteFunc(l.Items, func(m metav1.PartialObjectMetadata) bool { return !cachefacts.GatewayCRD(m.Name) })
 			return l, nil
 		},
 		func(ctx context.Context, o metav1.ListOptions) (watch.Interface, error) {
@@ -84,12 +48,12 @@ func (c *Cache) crdInformer(md metadata.Interface) tracked {
 				return nil, err
 			}
 			return newFilterWatch(w, &c.running, func(e watch.Event) []watch.Event {
-				if m, ok := e.Object.(*metav1.PartialObjectMetadata); ok && e.Type != watch.Bookmark && e.Type != watch.Error && !gatewayCRD(m.Name) {
+				if m, ok := e.Object.(*metav1.PartialObjectMetadata); ok && e.Type != watch.Bookmark && e.Type != watch.Error && !cachefacts.GatewayCRD(m.Name) {
 					return nil
 				}
 				return []watch.Event{e}
 			}), nil
 		})
-	t.setTransform(stripCRD)
+	t.setTransform(cachefacts.StripCRD)
 	return t
 }

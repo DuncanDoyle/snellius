@@ -28,18 +28,14 @@ import (
 	"k8s.io/client-go/metadata"
 	toolscache "k8s.io/client-go/tools/cache"
 
+	"github.com/DuncanDoyle/snellius/internal/cachefacts"
 	"github.com/DuncanDoyle/snellius/pkg/kinds"
 	"github.com/DuncanDoyle/snellius/pkg/objects"
 	"github.com/DuncanDoyle/snellius/pkg/trigger"
 )
 
 // Access reports whether a kind can currently be read.
-type Access struct {
-	OK  bool   `json:"ok"`
-	Err string `json:"error,omitempty"`
-	// Denied marks an Err the API server returned as 403 Forbidden.
-	Denied bool `json:"denied,omitempty"`
-}
+type Access = cachefacts.Access
 
 // ListTimeout bounds every List call an informer makes, so a hung list ends
 // as a recorded failure instead of keeping old evidence alive.
@@ -366,7 +362,7 @@ func (c *Cache) informer(client any, example runtime.Object, list toolscache.Lis
 // New creates the informers. Nothing runs until Start.
 func New(cfg Config) *Cache {
 	c := &Cache{now: cfg.Now, changes: cfg.Changes, dyn: map[schema.GroupVersionResource][]tracked{}, listOnly: map[schema.GroupVersionResource]bool{},
-		namespaces: normalize(cfg.Namespaces)}
+		namespaces: cachefacts.Namespaces(cfg.Namespaces)}
 	if c.now == nil {
 		c.now = time.Now
 	}
@@ -397,11 +393,11 @@ func New(cfg Config) *Cache {
 		pods := cfg.Kube.CoreV1().Pods(ns)
 		t := c.informer(cfg.Kube, &corev1.Pod{},
 			func(ctx context.Context, o metav1.ListOptions) (runtime.Object, error) {
-				o.LabelSelector = sel.String()
+				o.LabelSelector = cachefacts.LabelSelector(sel)
 				return pods.List(ctx, o)
 			},
 			func(ctx context.Context, o metav1.ListOptions) (watch.Interface, error) {
-				o.LabelSelector = sel.String()
+				o.LabelSelector = cachefacts.LabelSelector(sel)
 				return pods.Watch(ctx, o)
 			})
 		t.namespace = ns
@@ -418,11 +414,11 @@ func New(cfg Config) *Cache {
 		for _, sel := range cfg.DeploymentSelectors {
 			t := c.informer(cfg.Kube, &appsv1.Deployment{},
 				func(ctx context.Context, o metav1.ListOptions) (runtime.Object, error) {
-					o.LabelSelector = sel.String()
+					o.LabelSelector = cachefacts.LabelSelector(sel)
 					return deploys.List(ctx, o)
 				},
 				func(ctx context.Context, o metav1.ListOptions) (watch.Interface, error) {
-					o.LabelSelector = sel.String()
+					o.LabelSelector = cachefacts.LabelSelector(sel)
 					return deploys.Watch(ctx, o)
 				})
 			t.namespace = ns
@@ -450,16 +446,6 @@ func New(cfg Config) *Cache {
 		}
 	}
 	return c
-}
-
-// normalize deduplicates and sorts namespaces, dropping empty names; nil when none is left.
-func normalize(namespaces []string) []string {
-	out := slices.DeleteFunc(slices.Clone(namespaces), func(ns string) bool { return ns == "" })
-	slices.Sort(out)
-	if out = slices.Compact(out); len(out) == 0 {
-		return nil
-	}
-	return out
 }
 
 // scopes returns the namespaces a namespaced input is read in: all of them when cluster-wide.
@@ -764,9 +750,9 @@ func (c *Cache) Snapshot() *Snapshot {
 		RequestedNamespaces: slices.Clone(c.namespaces)}
 	var svcs []*serviceEntry
 	var eps []*sliceEntry
-	var p printer
+	var p cachefacts.Printer
 	acc, synced := c.walk(func(gvr schema.GroupVersionResource, o any) {
-		p.add(gvr, o)
+		p.Add(gvr, o)
 		if gvr == ProxyPodsGVR {
 			s.ProxyPods = append(s.ProxyPods, o.(*corev1.Pod))
 			return
@@ -781,9 +767,9 @@ func (c *Cache) Snapshot() *Snapshot {
 		case *appsv1.Deployment:
 			s.Deployments = append(s.Deployments, v)
 		case *corev1.Event:
-			s.Events = append(s.Events, eventFact(v))
+			s.Events = append(s.Events, cachefacts.EventFactOf(v))
 		case *metav1.PartialObjectMetadata:
-			s.CRDs = append(s.CRDs, crdMeta(v))
+			s.CRDs = append(s.CRDs, cachefacts.CRDMetaOf(v))
 		case *serviceEntry:
 			svcs = append(svcs, v)
 		case *sliceEntry:
@@ -816,7 +802,7 @@ func (c *Cache) Snapshot() *Snapshot {
 	if c.evf != nil {
 		s.EventDeltas, s.EventHistoryUnknown, s.EventsCapped = c.evf.view(s.TakenAt)
 	}
-	s.Source = p.finish(acc)
+	s.Source = p.Finish(acc.all, acc.byNS)
 	return s
 }
 
