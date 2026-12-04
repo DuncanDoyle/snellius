@@ -65,7 +65,6 @@ func (c coverage) noted(input, reason string) bool {
 	})
 }
 
-
 // read converts archive and runs it.
 func read(t *testing.T, archive []byte) coverage {
 	t.Helper()
@@ -205,11 +204,11 @@ var expectations = map[string]func(*testing.T, coverage){
 			t.Error("no note for the dropped dump")
 		}
 	},
-	"writer/truncated-ok-log.tar.gz":     withNotes,
-	"writer/cut-manifest.tar.gz":         notWhole(true),
-	"writer/bounded-manifest.tar.gz":     notWhole(true),
-	"reader/refused-members.tar.gz":      notWhole(false),
-	"reader/outside-bound-cut.tar.gz":    notWhole(false),
+	"writer/truncated-ok-log.tar.gz":  withNotes,
+	"writer/cut-manifest.tar.gz":      notWhole(true),
+	"writer/bounded-manifest.tar.gz":  notWhole(true),
+	"reader/refused-members.tar.gz":   notWhole(false),
+	"reader/outside-bound-cut.tar.gz": notWhole(false),
 	"writer/outside-bound.tar.gz": func(t *testing.T, c coverage) {
 		pods := slices.ContainsFunc(c.in.Observations, func(o offline.Observation) bool {
 			return o.Object.GetKind() == "Pod" && o.Object.GetNamespace() == "kgateway-system"

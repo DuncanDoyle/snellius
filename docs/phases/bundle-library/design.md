@@ -153,7 +153,9 @@ The caller reads the archive with `kgwbundle.Read`. The error is for a programmi
 - `health.Input.Offline` and `engine.Config.Offline` (`*health.Offline`); the engine builds `health.Input` (`pkg/engine/engine.go:484`).
 - `health.AvailNotCollected`.
 - `health.Finding.Compare *health.CompareData` (`json:"-"`): comparison key and reason token (§8.1), set by the producing branch before IDs are ranked.
-- `health.Offline` and its `Controllers` (`map[types.UID]objects.Ref`): the identified controller Deployments, each UID with its Deployment (§6.2).
+- `health.Offline` and its `Controllers` (`map[types.UID]install.Captured`): the identified controller Deployments as captured, by UID (§6.2). `install.Captured.Same` holds the comparison at the `pkg/install` boundary (D-016): 005 and the controller 021 decide only when the install's Deployment matches the captured copy in namespace, name, UID, `resourceVersion`, `metadata.generation`, `spec.replicas` and the whole status, so a detector's own copy is never evidence.
+- `health.Offline.BuiltInProcess`: true when the install's process source is the built-in `process.Kube` (§6.3). The engine derives it per install from that install's `Hooks.Process`, on a copy of `Config.Offline`.
+- `internal/comparekey`: the emitted keys and tokens as Go names (`Key`, `Parse`, `BranchControllerNotReady`, `ReasonScaledToZero`, `ReasonNotReady`, `BranchRolloutController`, `BranchRolloutProxy`, `ReasonProgressDeadline`). The names are implementation wiring; their string values are stable (§7.2, §8.1).
 - `health.Report.Offline *health.OfflineReport` (`json:"-"`), nil live: the assessed keys and per-branch outcomes `pkg/offline` reads.
 - `health.OfflineReport` and `health.OfflineBranch`: the types of that report.
 - `setup.EngineConfig`: the client-free engine configuration Build and an offline run share (§6.1).
@@ -184,7 +186,7 @@ Record statuses: `denied` → `Denied`; `failed`, `timeout`, `dropped` → `Fail
 
 ### 5.4 Provenance, duplicates and conflicts
 The writer reads some objects twice: controller Deployments in `install/` and `workloads/`, GatewayClasses in `install/` and `resources/`.
-- **Same object.** Two observations of one group, kind, namespace and name are one object when both carry a non-empty UID and `resourceVersion` and these are equal. When either tuple is empty, as in the writer's Namespace files, which hold only name and labels, the observations are one object only if their content is equal (for Namespaces: name and labels). Two empty tuples are never equal by themselves (review r3 #4).
+- **Same object.** Two observations of one group, kind, namespace and name are one object when both carry a non-empty UID and `resourceVersion`, these are equal, and the normalized objects (§10) are exactly equal: the same canonical JSON encoding. Any other difference, labels, annotations, condition messages and managedFields included, makes the object conflicted, whichever copy assembly would keep. A Deployment copy that does not decode as a Deployment also makes it conflicted. An observation dropped as unusable (no kind or name, or no JSON round-trip) that carries a string `metadata.uid` conflicts every object claiming that UID. When either tuple is empty, as in the writer's Namespace files, which hold only name and labels, the observations are one object only if their content is equal (for Namespaces: name and labels). Two empty tuples are never equal by themselves (review r3 #4).
 - **Conflict.** Otherwise the object is **conflicted**. Assembly keeps the copy from the list that is complete for its domain, else the `workloads/` or `resources/` copy. Every branch whose subject or prerequisite touches a conflicted object reads "could not check".
 - **Complete populations stay closed.** An observation that names no list, or another list, never enters a population another list declared complete. If a complete list lacks an object an independent read holds, the object is conflicted and that list no longer counts as complete.
 
@@ -213,7 +215,7 @@ The writer reads some objects twice: controller Deployments in `install/` and `w
 The install ID in the result is the engine's, which is the same form kgwctl records (`<namespace>.<name>`).
 
 ### 6.3 Process data for controller 021 (review r4 #2)
-The live rollout check reads the install's `process.Source` hook (`pkg/health/process.go:432`). A pack may supply its own source, which can report no rollout even when the captured Deployment shows one. Offline, the controller case of 021 decides only when the install's process source is the built-in `process.Kube`. With any other source the branch reads "could not check".
+The live rollout check reads the install's `process.Source` hook (`pkg/health/process.go:432`). A pack may supply its own source, which can report no rollout even when the captured Deployment shows one. Offline, the controller case of 021 decides only when the install's process source is the built-in `process.Kube`. Only the value type `process.Kube` counts: a pointer to it, a wrapper around it, or no source reads as another source. With any other source the branch reads "could not check".
 
 Why could not check, and not "ignore the hook": a pack supplies its own source when Deployments do not describe its processes, for example on another platform. Reading the Deployment anyway would decide from evidence the pack says is not authoritative. Failing closed keeps the hook's meaning and cannot clear a finding by accident. A test registers a pack with a custom source that returns no rollout and checks that 021 reads "could not check" and a recorded 021 stays undecided.
 
@@ -251,6 +253,8 @@ Every registered check (`pkg/health/checks.go:27-30`), in run order.
 | computed views | 012 | could not check | — | persistence and `Mature` |
 | status progress | 018 | could not check | — | — |
 
+The 021 branches carry the outcome labels `controller` and `proxy`, and each 021 finding has an internal tag for its producing branch, so a proxy 021 can never withdraw or join the controller assessment. Only the `controller` branch has a comparison key (§8.1); the proxy branch has its outcome label and internal tag only.
+
 ### 7.3 Promotion requirements (kept from the r2 and r3 reviews)
 Each promotion is an additive minor with its own design note and Codex review. It starts only after kgwbundle carries the §11 fields it needs.
 
@@ -278,8 +282,8 @@ Finding IDs rank siblings and can move when a sibling clears (`pkg/health/identi
 
 | Code · branch | Subject | Meaning key | Reason token | Legacy report (no comparison data) |
 |---|---|---|---|---|
-| 005 | the controller Deployment | — | `scaled-to-zero` or `not-ready` | match on install, code and resource; equality per §8.3 |
-| 021 · controller | the controller Deployment | — | fixed | match on install, code and resource; equality per §8.3 |
+| 005 · `not-ready` | the controller Deployment | — | `scaled-to-zero` or `not-ready` | match on install, code and resource; equality per §8.3 |
+| 021 · `controller` | the controller Deployment | — | `progress-deadline-exceeded` | match on install, code and resource, for a resource that is a Deployment; equality per §8.3 |
 
 Every other code has no comparison data in this release; a recorded entry for it is undecided offline.
 
@@ -343,7 +347,7 @@ The "cleared offline" acceptance case: a recorded 005 for an identified, unconfl
 `Version()` reads the build info: the main module's version when the binary is Snellius, else the `github.com/DuncanDoyle/snellius` dependency's version, else `version.Version`, else `unknown`.
 
 ## 10. Plain observations; no overlays in this release
-`offline.Input` takes observations and list outcomes directly. Every observation is a read. A live baseline does not come from `cache.ListOnce`, whose snapshot holds transformed facts. The caller lists raw objects, gives each list an ID and outcome, and declares its selected installs in `Input.Installs`. Observations decide as in §6.2. Test: plain lists with a declared install decide 005 and 021.
+`offline.Input` takes observations and list outcomes directly. Every observation is a read. A live baseline does not come from `cache.ListOnce`, whose snapshot holds transformed facts. The caller lists raw objects, gives each list an ID and outcome, and declares its selected installs in `Input.Installs`. Before assembly, every observation is normalized through JSON as Kubernetes reads it back (integers as `int64`); every later step reads only that form. Observations decide as in §6.2. Test: plain lists with a declared install decide 005 and 021.
 
 **Overlays are not supported in `v0.10.0`** (review r7). They come with kgwctl Phase 5 as an additive API change, with their own design note. That note must settle:
 1. **Status invalidation.** An overlay can change spec while it keeps the old status; which status-based decisions it invalidates.

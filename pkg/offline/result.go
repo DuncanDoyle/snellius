@@ -130,7 +130,7 @@ func result(in Input, m *engine.Model, asm *assembly) *Result {
 
 // Compare classifies recorded against r per finding on exact comparison keys.
 // A recorded entry without comparison data matches on install, code and
-// resource for KGWUI-005 only; every other one is undecided offline.
+// resource for KGWUI-005 and the controller KGWUI-021 only; every other one is undecided offline.
 func Compare(recorded []Recorded, r *Result) []Difference {
 	decided := map[string]*health.Finding{}
 	var order []string
@@ -184,9 +184,9 @@ func Compare(recorded []Recorded, r *Result) []Difference {
 	return out
 }
 
-// keyOf is rec's comparison key: its own, or for a legacy KGWUI-005 the key of
-// its install and resource; "" when it has none or its key contradicts its
-// install, code or resource.
+// keyOf is rec's comparison key: its own, or for a legacy KGWUI-005 or a legacy
+// KGWUI-021 on a Deployment the key of its install and resource; "" when it has
+// none or its key contradicts its install, code or resource.
 func keyOf(rec Recorded) string {
 	switch {
 	case rec.Key != "":
@@ -195,8 +195,12 @@ func keyOf(rec Recorded) string {
 			return ""
 		}
 		return rec.Key
-	case rec.Code == health.CodeControllerNotReady && rec.Resource != nil:
+	case rec.Resource == nil:
+	case rec.Code == health.CodeControllerNotReady:
 		return comparekey.Key(rec.Install, rec.Code, comparekey.BranchControllerNotReady, *rec.Resource, "")
+	case rec.Code == health.CodeRolloutStuck && rec.Resource.Group == "apps" && rec.Resource.Kind == "Deployment":
+		// A proxy 021 sits on its Gateway, so a Deployment is the controller's.
+		return comparekey.Key(rec.Install, rec.Code, comparekey.BranchRolloutController, *rec.Resource, "")
 	}
 	return ""
 }

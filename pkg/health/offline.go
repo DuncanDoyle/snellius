@@ -9,15 +9,19 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/DuncanDoyle/snellius/internal/comparekey"
+	"github.com/DuncanDoyle/snellius/pkg/install"
 	"github.com/DuncanDoyle/snellius/pkg/objects"
 )
 
 // Offline marks an evaluation over one offline capture (bundle library design §7);
 // a nil Offline is a live run.
 type Offline struct {
-	// Controllers are the identified controller Deployments (design §6.2): each
-	// UID with the Deployment it was identified as. Both must match the install's.
-	Controllers map[types.UID]objects.Ref
+	// Controllers are the identified controller Deployments as captured (design §6.2), by UID.
+	// The install's Deployment must be the captured copy (install.Captured.Same).
+	Controllers map[types.UID]install.Captured
+	// BuiltInProcess reports that the install's process source is process.Kube
+	// (design §6.3). The engine sets it per install.
+	BuiltInProcess bool
 }
 
 // CompareData is a finding's comparison key and reason token (bundle library design §8.1).
@@ -50,6 +54,8 @@ const (
 	offlineNotIdentified = "controller Deployment not identified in the capture"
 	offlineStaleStatus   = "controller Deployment status not current"
 	offlineUnattributed  = "a finding carried no matching comparison data"
+	offlineCustomProcess = "the install's process source is not the built-in one"
+	offlineNotCaptured   = "the install's controller Deployment differs from the captured copy"
 )
 
 // offlineBranch is one branch of the offline matrix (design §7.2). A nil
@@ -91,7 +97,8 @@ var offlineMatrix = func() map[string]offlineEntry {
 		{backendCheck{}, []offlineBranch{cnc("backend", CodeConditionFalse)}},
 		{restartsCheck{}, []offlineBranch{cnc("restarts", CodeProcessRestarting)}},
 		{probesCheck{}, []offlineBranch{cnc("probes", CodeProbeFailing)}},
-		{rolloutsCheck{}, []offlineBranch{cnc("controller", CodeRolloutStuck), cnc("proxy", CodeRolloutStuck)}},
+		{rolloutsCheck{}, []offlineBranch{{name: comparekey.BranchRolloutController, codes: []string{CodeRolloutStuck}, decide: decideRollout},
+			cnc(comparekey.BranchRolloutProxy, CodeRolloutStuck)}},
 		{skewCheck{}, []offlineBranch{cnc("skew", CodeVersionSkew)}},
 		{proxyStatsCheck{proxyWarming}, []offlineBranch{cnc("warming", CodeProxyConfigWarming)}},
 		{proxyStatsCheck{proxyDisconnected}, []offlineBranch{cnc("disconnected", CodeProxyDisconnected)}},
@@ -108,18 +115,50 @@ var offlineMatrix = func() map[string]offlineEntry {
 // decideController is 005's prerequisite: the install's controller Deployment is
 // identified by UID and ref, and its status current; spec.replicas 0 decides from spec alone.
 func decideController(in Input) (objects.Ref, string) {
+	r, why := identifiedController(in)
+	if why == "" && !scaledToZero(in.Install.Deployment) && !currentStatus(in) {
+		return objects.Ref{}, offlineStaleStatus
+	}
+	return r, why
+}
+
+// decideRollout is the controller 021's prerequisite: identified, current status
+// and the built-in process source. A stale deadline reason never decides.
+func decideRollout(in Input) (objects.Ref, string) {
+	r, why := identifiedController(in)
+	switch {
+	case why != "":
+		return objects.Ref{}, why
+	case !currentStatus(in):
+		return objects.Ref{}, offlineStaleStatus
+	case !in.Offline.BuiltInProcess:
+		return objects.Ref{}, offlineCustomProcess
+	}
+	return r, ""
+}
+
+// identifiedController is the install's controller Deployment when it is
+// identified by UID and ref (design §6.2) and is the captured copy, else why not.
+func identifiedController(in Input) (objects.Ref, string) {
 	d := in.Install.Deployment
 	if d == nil || d.UID == "" || in.Offline == nil {
 		return objects.Ref{}, offlineNotIdentified
 	}
-	r := controllerRef(d)
-	if id, ok := in.Offline.Controllers[d.UID]; !ok || id != r {
+	c, ok := in.Offline.Controllers[d.UID]
+	if !ok {
 		return objects.Ref{}, offlineNotIdentified
 	}
-	if !scaledToZero(d) && (d.Generation <= 0 || d.Status.ObservedGeneration != d.Generation) {
-		return objects.Ref{}, offlineStaleStatus
+	// A detector may hand the checks another copy; only the captured one is evidence.
+	if !c.Same(d) {
+		return objects.Ref{}, offlineNotCaptured
 	}
-	return r, ""
+	return controllerRef(d), ""
+}
+
+// currentStatus reports whether the controller's status describes its current generation.
+func currentStatus(in Input) bool {
+	d := in.Install.Deployment
+	return d.Generation > 0 && d.Status.ObservedGeneration == d.Generation
 }
 
 // offlineRewrite keeps only the findings and OK result of c's decide-now branches

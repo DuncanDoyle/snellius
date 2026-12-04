@@ -225,8 +225,8 @@ func classes(ds []offline.Difference) []offline.DiffClass {
 	return out
 }
 
-// writer/clean: 005 decides; a recorded 005 on the ready controller with current
-// status clears; other branches, including ones OK live, could not check; the install is unknown.
+// writer/clean: 005 and the controller 021 decide with no finding, and recorded ones
+// clear; other branches, including ones OK live, could not check; the install is unknown.
 func TestCleanDecides005AndClears(t *testing.T) {
 	in := input(t, fixture(t, "writer/clean.tar.gz"))
 	if want := []offline.InstallScope{{Namespace: "kgateway-system", Deployment: "kgateway", Chosen: "detected"}}; !slices.Equal(in.Installs, want) {
@@ -235,6 +235,10 @@ func TestCleanDecides005AndClears(t *testing.T) {
 	r, ir := runOn(t, in)
 	if got := outcome(ir, "controller pods"); !slices.Equal(got, []string{decidedState}) || len(ir.Findings) != 0 {
 		t.Fatalf("005: %v, findings %+v; want decided with none", got, ir.Findings)
+	}
+	// The controller 021 decides; the proxy 021 could not check.
+	if got := outcome(ir, "stuck rollouts"); !slices.Equal(got, []string{decidedState, "could-not-check"}) {
+		t.Errorf("021: %v; want controller decided, proxy could not check", got)
 	}
 	for _, check := range []string{"backend status", "status progress"} {
 		if got := outcome(ir, check); len(got) == 0 || slices.Contains(got, decidedState) {
@@ -245,10 +249,21 @@ func TestCleanDecides005AndClears(t *testing.T) {
 		t.Errorf("state %s; want unknown", ir.State)
 	}
 	for _, exact := range []bool{true, false} {
-		if got := classes(offline.Compare([]offline.Recorded{recorded005(exact)}, r)); !slices.Equal(got, []offline.DiffClass{offline.ClearedOffline}) {
-			t.Errorf("recorded 005 (exact %v): %v; want cleared offline", exact, got)
+		recs := []offline.Recorded{recorded005(exact), recorded021(exact)}
+		if got := classes(offline.Compare(recs, r)); !slices.Equal(got, []offline.DiffClass{offline.ClearedOffline, offline.ClearedOffline}) {
+			t.Errorf("recorded 005 and 021 (exact %v): %v; want both cleared offline", exact, got)
 		}
 	}
+}
+
+// recorded021 is a recorded controller 021 on the clean controller, exact or legacy.
+func recorded021(exact bool) offline.Recorded {
+	r := offline.Recorded{Install: installID, Code: health.CodeRolloutStuck, Severity: health.SeverityWarning, Resource: &controllerRef}
+	if exact {
+		r.Key = comparekey.Key(installID, health.CodeRolloutStuck, comparekey.BranchRolloutController, controllerRef, "")
+		r.Reason = comparekey.ReasonProgressDeadline
+	}
+	return r
 }
 
 // Stale or unset generations read could not check and do not clear, even when
@@ -262,8 +277,9 @@ func TestStaleStatusCouldNotCheck(t *testing.T) {
 		if got := outcome(ir, "controller pods"); slices.Contains(got, decidedState) || len(ir.Findings) != 0 {
 			t.Errorf("%s: 005 %v, findings %+v; want could not check", name, got, ir.Findings)
 		}
-		if got := classes(offline.Compare([]offline.Recorded{recorded005(true)}, r)); !slices.Equal(got, []offline.DiffClass{offline.UndecidedOffline}) {
-			t.Errorf("%s: recorded 005 %v; want undecided offline", name, got)
+		recs := []offline.Recorded{recorded005(true), recorded021(true)}
+		if got := classes(offline.Compare(recs, r)); !slices.Equal(got, []offline.DiffClass{offline.UndecidedOffline, offline.UndecidedOffline}) {
+			t.Errorf("%s: recorded 005 and 021 %v; want undecided offline", name, got)
 		}
 	}
 }

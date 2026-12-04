@@ -1,10 +1,11 @@
 package offline
 
 import (
+	"bytes"
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"maps"
-	"reflect"
 	"slices"
 	"strings"
 
@@ -17,9 +18,11 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	utiljson "k8s.io/apimachinery/pkg/util/json"
 
 	"github.com/DuncanDoyle/snellius/internal/cachefacts"
 	"github.com/DuncanDoyle/snellius/pkg/cache"
+	"github.com/DuncanDoyle/snellius/pkg/install"
 	"github.com/DuncanDoyle/snellius/pkg/kinds"
 	"github.com/DuncanDoyle/snellius/pkg/objects"
 )
@@ -37,8 +40,8 @@ var notCollected = cache.Access{Err: "not collected", NotCollected: true}
 // assembly is one offline snapshot and what the run needs beside it.
 type assembly struct {
 	snap *cache.Snapshot
-	// controllers are the identified controller Deployments by UID (design §6.2).
-	controllers map[types.UID]objects.Ref
+	// controllers are the identified controller Deployments by UID, as captured (design §6.2).
+	controllers map[types.UID]install.Captured
 	// conflicted are the objects two usable observations disagree on (design §5.4).
 	conflicted map[objects.Ref]bool
 	notes      []CoverageNote
@@ -67,7 +70,7 @@ func (l *listState) covers(gk objects.GroupKind, ns string) bool {
 // conflicts marked, complete populations kept closed, Pods and Deployments
 // selected as the cache watches them (design §5.4).
 func assemble(in Input, served []kinds.Served, unknown map[objects.GroupKind]bool, podSel, depSel, proxySel []labels.Selector) (*assembly, error) {
-	a := &assembly{controllers: map[types.UID]objects.Ref{}, conflicted: map[objects.Ref]bool{}, lists: map[string]*listState{}}
+	a := &assembly{controllers: map[types.UID]install.Captured{}, conflicted: map[objects.Ref]bool{}, lists: map[string]*listState{}}
 	lists := a.lists
 	for _, l := range in.Lists {
 		if _, dup := lists[l.ID]; dup || l.ID == "" {
@@ -79,8 +82,12 @@ func assemble(in Input, served []kinds.Served, unknown map[objects.GroupKind]boo
 	}
 	byRef := map[objects.Ref][]observed{}
 	var order []objects.Ref
+	dropped := map[types.UID]bool{} // UIDs of observations dropped as unusable
 	for _, o := range in.Observations {
 		if o.Object == nil || o.Object.GetKind() == "" || o.Object.GetName() == "" {
+			if uid := rawUID(o.Object); uid != "" {
+				dropped[uid] = true
+			}
 			a.notes = append(a.notes, CoverageNote{Input: o.Source, Reason: "observation without a kind or name"})
 			if l := lists[o.List]; l != nil {
 				l.complete = false // a dropped member leaves the list not whole
@@ -110,9 +117,10 @@ func assemble(in Input, served []kinds.Served, unknown map[objects.GroupKind]boo
 		}
 		kept = append(kept, keep(obs).Object)
 	}
-	// One UID claimed by two objects conflicts both, before any selector drops one (review #1).
-	for _, refs := range claims {
-		if len(refs) > 1 {
+	// One UID claimed by two objects, or also by an unusable observation, conflicts
+	// every claimant, before any selector drops one (review #1, step 5 re-review r5).
+	for uid, refs := range claims {
+		if len(refs) > 1 || dropped[uid] {
 			for _, r := range refs {
 				a.conflicted[r] = true
 			}
@@ -156,13 +164,55 @@ func (a *assembly) close(lists map[string]*listState, byRef map[objects.Ref][]ob
 	}
 }
 
-// sameObject reports whether two observations are one object: equal UID and
-// resourceVersion when both carry them, else equal content (design §5.4).
+// sameObject reports whether two normalized observations are one object: the same
+// canonical JSON, which includes UID and resourceVersion (design §5.4).
 func sameObject(x, y *unstructured.Unstructured) bool {
-	if x.GetUID() != "" && x.GetResourceVersion() != "" && y.GetUID() != "" && y.GetResourceVersion() != "" {
-		return x.GetUID() == y.GetUID() && x.GetResourceVersion() == y.GetResourceVersion()
+	bx, ex := json.Marshal(x.Object)
+	by, ey := json.Marshal(y.Object)
+	return ex == nil && ey == nil && bytes.Equal(bx, by)
+}
+
+// normalize returns in with every observation as Kubernetes would read it back from
+// JSON: integers as int64, JSON types only (design §10). in is not changed. An
+// observation that does not round-trip keeps only its raw string UID, so assembly drops it.
+func normalize(in Input) Input {
+	in.Observations = slices.Clone(in.Observations)
+	for i, o := range in.Observations {
+		if u := normalized(o.Object); u != nil {
+			in.Observations[i].Object = u
+		} else if uid := rawUID(o.Object); uid != "" {
+			in.Observations[i].Object = &unstructured.Unstructured{Object: map[string]any{"metadata": map[string]any{"uid": string(uid)}}}
+		} else {
+			in.Observations[i].Object = nil
+		}
 	}
-	return reflect.DeepEqual(x.Object, y.Object)
+	return in
+}
+
+// normalized is u read back from its JSON encoding; nil when u does not round-trip.
+func normalized(u *unstructured.Unstructured) *unstructured.Unstructured {
+	if u == nil {
+		return nil
+	}
+	b, err := json.Marshal(u.Object)
+	if err != nil {
+		return nil
+	}
+	var m map[string]any
+	if err := utiljson.Unmarshal(b, &m); err != nil || m == nil {
+		return nil
+	}
+	return &unstructured.Unstructured{Object: m}
+}
+
+// rawUID is u's metadata.uid when it is a string, read without trusting the rest of u.
+func rawUID(u *unstructured.Unstructured) types.UID {
+	if u == nil {
+		return ""
+	}
+	m, _ := u.Object["metadata"].(map[string]any)
+	s, _ := m["uid"].(string)
+	return types.UID(s)
 }
 
 // keep picks the copy assembly keeps: from a list complete for its domain,
@@ -180,7 +230,8 @@ func keep(obs []observed) observed {
 }
 
 // identify marks each selected install's controller Deployment that has a
-// qualifying read and no conflict (design §6.2). The engine matches it by UID and ref.
+// qualifying read and no conflict (design §6.2), keeping the captured copy the
+// health guard compares the install's Deployment against.
 func (a *assembly) identify(in Input, byRef map[objects.Ref][]observed) {
 	for _, s := range in.Installs {
 		r := objects.Ref{Group: deploymentKind.Group, Kind: deploymentKind.Kind, Namespace: s.Namespace, Name: s.Deployment}
@@ -189,8 +240,9 @@ func (a *assembly) identify(in Input, byRef map[objects.Ref][]observed) {
 		if len(obs) == 0 || !qualifying || a.conflicted[r] {
 			continue
 		}
-		if uid := keep(obs).Object.GetUID(); uid != "" {
-			a.controllers[uid] = r
+		var d appsv1.Deployment
+		if u := keep(obs).Object; u.GetUID() != "" && convert(u, &d) == nil {
+			a.controllers[d.UID] = install.NewCaptured(&d)
 		}
 	}
 }

@@ -165,6 +165,7 @@ func Run(ctx context.Context, in Input, o Options) (*Result, error) {
 
 // config is the engine configuration of one offline run over in and its assembly.
 func config(in Input, o Options) (engine.Config, *assembly, error) {
+	in = normalize(in) // every later step reads only the normalized observations
 	reg := o.Registry
 	if reg == nil {
 		reg = extension.New()

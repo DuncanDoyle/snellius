@@ -15,6 +15,13 @@ const (
 	ReasonNotReady           = "not-ready"
 )
 
+// The KGWUI-021 branches and the controller branch's fixed reason token.
+const (
+	BranchRolloutController = "controller"
+	BranchRolloutProxy      = "proxy"
+	ReasonProgressDeadline  = "progress-deadline-exceeded"
+)
+
 // Key is the comparison key of one assessed subject: install, code, branch,
 // subject and meaning key, written as a JSON array.
 func Key(install, code, branch string, subject objects.Ref, meaning string) string {
