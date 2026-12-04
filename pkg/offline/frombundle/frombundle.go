@@ -204,6 +204,7 @@ func workloads(b *kgwbundle.Bundle, in *offline.Input, p, ns, file string, whole
 		l := offline.List{ID: p, Kind: namespaceKind, Namespace: ns, State: offline.Complete}
 		if reason != "" {
 			l.State, l.Reason = stateOf(b, p), reason
+			in.Observations = append(in.Observations, unusableUIDs(b, p)...)
 		}
 		in.Lists = append(in.Lists, l)
 		in.Observations = append(in.Observations, observations(b, in, p, p, objs)...)
@@ -246,8 +247,10 @@ func events(b *kgwbundle.Bundle, in *offline.Input, p, ns string) {
 	switch {
 	case reason != "":
 		l.State, l.Reason, objs = stateOf(b, p), reason, nil
+		in.Observations = append(in.Observations, unusableUIDs(b, p)...)
 	case checkItems(objs, eventKind, ns) != "":
 		l.State, l.Reason, objs = offline.NotCollected, checkItems(objs, eventKind, ns), nil
+		in.Observations = append(in.Observations, unusableUIDs(b, p)...)
 	default:
 		// The writer drops Events older than Since, so even an empty list proves no absence.
 		l.State, l.Reason, l.Since = offline.Filtered, "Events before the capture window left out", b.Manifest().Window.Since
@@ -523,8 +526,8 @@ func observations(b *kgwbundle.Bundle, in *offline.Input, p, list string, objs [
 	return out
 }
 
-// unusableUIDs are the raw string UIDs of the item at p, one object or a List's items,
-// as observations without a kind or name. Assembly drops them but conflicts every
+// unusableUIDs are the raw string UIDs of the item at p, its top-level object and any
+// items, as observations without a kind or name. Assembly drops them but conflicts every
 // object that claims one of their UIDs (design §5.4), so an unusable item still blocks its UIDs.
 func unusableUIDs(b *kgwbundle.Bundle, p string) []offline.Observation {
 	raw, reason := decodeRaw(b, p)
@@ -534,7 +537,7 @@ func unusableUIDs(b *kgwbundle.Bundle, p string) []offline.Observation {
 	m, _ := raw.(map[string]any)
 	objs := []any{m}
 	if its, ok := m["items"].([]any); ok {
-		objs = its
+		objs = append(objs, its...)
 	}
 	var out []offline.Observation
 	for _, o := range objs {

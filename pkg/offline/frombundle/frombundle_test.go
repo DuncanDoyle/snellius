@@ -280,6 +280,8 @@ func TestUnusableEvidenceBlocks(t *testing.T) {
 			workloadCopy: replace(`(\n(\s+)readyReplicas: 1\n)`, "${1}${2}unavailableReplicas: -0.0\n"),
 			installCopy:  replace(`(\n(\s+)readyReplicas: 1\n)`, "${1}${2}unavailableReplicas: 0\n"),
 		}, true},
+		// The install member reads as a List and is rejected; its own top-level UID still blocks.
+		{"items: [] on the install member", map[string]func(string) string{installCopy: replace(`^`, "items: []\n")}, true},
 		{"spec.replicas 4294967297 in both copies", both(replace(`(\n\s+)replicas: 1\n`, "${1}replicas: 4294967297\n")), false},
 		{"readyReplicas 4294967296 in both copies", both(replace(`(\n\s+)readyReplicas: 1\n`, "${1}readyReplicas: 4294967296\n")), false},
 	} {
