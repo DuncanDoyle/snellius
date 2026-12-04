@@ -1,6 +1,6 @@
 # Bundle library (E16): Design
 
-**Status:** r4, draft. Reviews so far: `reviews/design-codex.md` (r1, 13 findings), `reviews/design-codex-r2.md` (N1–N8), `reviews/design-codex-r3.md` (7 findings). r4 follows the parent's recommendation in D-157: ship the offline framework and decide only branches that need no ownership chain, no cross-read time join and no label-based proof. **The owner decides this scope (§17 question 1); it changes kgwctl 4c.4's acceptance.** Calls marked (our call) are open to change.
+**Status:** r5, draft. Reviews so far: `reviews/design-codex.md` (r1, 13 findings), `reviews/design-codex-r2.md` (N1–N8), `reviews/design-codex-r3.md` (7 findings), `reviews/design-codex-r4.md` (5 findings, keeps the scope). r5 fixes the r4 findings: current-generation status (§7.2), the built-in process extractor (§6.3), time-filtered lists (§5.3), legacy equality (§8.3) and plain-input selection (§6.2). r4 followed the parent's recommendation in D-157: ship the offline framework and decide only branches that need no ownership chain, no cross-read time join and no label-based proof. **The owner decides this scope (§17 question 1); it changes kgwctl 4c.4's acceptance.** Calls marked (our call) are open to change.
 **Date:** 2026-12-04
 **Base:** `91e7d1c` (main after #77; the design adds no code)
 **Edge:** E16 (program file at kgateway-tooling `386d436`); asks from [snellius#74](https://github.com/DuncanDoyle/snellius/issues/74) and kgwctl Phase 4c design r5 §2 DD-1, §5.2, §7 (kgwctl D-037 … D-040)
@@ -112,7 +112,10 @@ type List struct {
 	Namespace string    // "" for cluster-wide
 	State     ListState // Complete, Filtered, Denied, Failed, NotCollected
 	Reason    string
-	Observed  Window
+	// Since is the domain's time filter: older objects were left out on
+	// purpose. Non-zero only with State Filtered.
+	Since    time.Time
+	Observed Window
 }
 
 type Window struct{ Start, End time.Time }
@@ -165,7 +168,8 @@ A manifest is whole when `ItemsOmitted`, `ReplicasOmitted`, `CollectorsOmitted`,
 
 | Input | Complete in a namespace when |
 |---|---|
-| Workload lists (Pods, Deployments, Services, EndpointSlices, Events) | `workloads/<ns>/<file>.yaml` is usable and decodes as a `List`; every item has the expected kind, that namespace, a name and a UID; no two items share a name or a UID; the namespace is in a non-clipped `WorkloadNamespaces` (or that is nil and the manifest is whole). A failed item check makes the list `NotCollected` and keeps no item |
+| Workload lists (Pods, Deployments, Services, EndpointSlices) | `workloads/<ns>/<file>.yaml` is usable and decodes as a `List`; every item has the expected kind, that namespace, a name and a UID; no two items share a name or a UID; the namespace is in a non-clipped `WorkloadNamespaces` (or that is nil and the manifest is whole). A failed item check makes the list `NotCollected` and keeps no item |
+| Events | never `Complete`. The writer drops Events whose latest time is before `Window.Since`, so a valid list, even an empty one, is `Filtered`, with the filter in the listing domain: `List.Since = Window.Since` (review r4 #3). An empty Events list never proves "no Events" |
 | Namespaces | `WorkloadNamespaces` set and not clipped, and every listed namespace has a usable `namespace.yaml` whose name matches |
 | A resource kind | the manifest is whole; the `resources` collector is `ok`; no record at `resources`, `resources/<group>`, `resources/<group>/<Kind>` or below is not `ok`; every record of the kind is usable and its object matches its path; the kind has at least one record. A served kind with no records is `NotCollected`; exclusions make it `Filtered` |
 | Proxy Pods | `ProxyInventory.Valid()` with status `ok`, and `replicas` equals the proxy replicas listed, each with its records; only in the inventory's own domain |
@@ -195,13 +199,20 @@ The writer reads some objects twice: controller Deployments in `install/` and `w
 - `engine.Config.Offline` is set, and the fail-closed rewrite of §7.1 runs inside `health.Evaluate`.
 - The scope verifier is off. No controller metrics, proxy stats or logs reach the collected values.
 
-### 6.2 Identifying the controller Deployment (review r3 #1, #7)
-005 and the controller case of 021 need the install's controller Deployment, and nothing else. They need no ownership chain: no class, Gateway or route edge, and no competing-install population. The Deployment is identified when all hold:
-1. **Selected.** The manifest's `Scope.Installs` lists the install by namespace and Deployment name, `chosen` either `flag` (`--install`) or `detected`. An install the engine detects but the manifest does not list reads "could not check" with a note. `InstallsOmitted` above 0 does not block the listed installs; it only means others may exist, so the result says so. Incomplete writer detection works the same way: only listed installs decide.
-2. **Observed and unconflicted.** The Deployment is observed in a complete `workloads/<ns>/deployments.yaml`, in `install/<ns>/<name>.yaml`, or both, and is not conflicted (§5.4).
+### 6.2 Identifying the controller Deployment (reviews r3 #1, #7; r4 #5)
+005 and the controller case of 021 need the install's controller Deployment, and nothing else. They need no ownership chain: no class, Gateway or route edge, and no competing-install population. The rule is stated on `offline.Input`, so the archive path and the plain-input path are the same. The Deployment is identified when all hold:
+1. **Selected.** `Input.Installs` lists the install by namespace and Deployment name (`InstallScope{Namespace, Deployment, Chosen}`). `frombundle` fills it from the manifest's `Scope.Installs`, `chosen` either `flag` (`--install`) or `detected`. A plain-input caller fills it itself with what it selected. An install the engine detects but `Input.Installs` does not list reads "could not check" with a note. `InstallsOmitted` above 0 does not block the listed installs; it only means others may exist, so the result says so. Incomplete writer detection works the same way.
+2. **Observed and unconflicted.** At least one observation of the Deployment exists, and the object is not conflicted (§5.4). Any observation counts: one in a `Complete` Deployments list of its namespace, or an independent read (`List == ""`), such as `install/<ns>/<name>.yaml` or a caller's own get.
 3. **Matched.** The engine's pack detector detects an install whose Deployment has that UID.
 
+**Overlays.** A caller that overlays a changed Deployment replaces the observation it changes: it removes the baseline observation and adds the overlay one, with the overlay as `Source` and the same `List` ID, so the list stays `Complete`. Two observations of one Deployment with different content are a conflict (§5.4), so an overlay that leaves the old observation in place reads "could not check". The overlay's Deployment must keep the baseline's UID, or rule 3 does not match.
+
 The install ID in the result is the engine's, which is the same form kgwctl records (`<namespace>.<name>`).
+
+### 6.3 Process data for controller 021 (review r4 #2)
+The live rollout check reads the install's `process.Source` hook (`pkg/health/process.go:432`). A pack may supply its own source, which can report no rollout even when the captured Deployment shows one. Offline, the controller case of 021 decides only when the install's process source is the built-in `process.Kube`. With any other source the branch reads "could not check".
+
+Why could not check, and not "ignore the hook": a pack supplies its own source when Deployments do not describe its processes, for example on another platform. Reading the Deployment anyway would decide from evidence the pack says is not authoritative. Failing closed keeps the hook's meaning and cannot clear a finding by accident. A test registers a pack with a custom source that returns no rollout and checks that 021 reads "could not check" and a recorded 021 stays undecided.
 
 ## 7. Offline rules (D-153, D-157)
 
@@ -218,8 +229,8 @@ Every registered check (`pkg/health/checks.go:27-30`), in run order.
 
 | Check | Code · branch | `v0.10.0` | Prerequisite for an assessed subject | Positive evidence |
 |---|---|---|---|---|
-| controller pods | 005 · not ready | **decide** | the controller Deployment identified (§6.2) | `notReady` (`checks.go:227`): desired 0, or ready replicas below desired. Pods only add detail; incomplete Pods never block |
-| rollouts | 021 · controller | **decide** | the controller Deployment identified (§6.2) | the Progressing condition's reason is `ProgressDeadlineExceeded`, which the extractor reads as not progressing (`process/kube.go:130`), and at least one ready replica (`process.go:434`) |
+| controller pods | 005 · not ready | **decide** | the controller Deployment identified (§6.2); its status current: `status.observedGeneration == metadata.generation` (review r4 #1). Exception: `spec.replicas: 0` decides "scaled to 0" from spec alone | `notReady` (`checks.go:227`): desired 0, or ready replicas below desired. Pods only add detail; incomplete Pods never block. Stale status: could not check, no finding and no clearance |
+| rollouts | 021 · controller | **decide** | the controller Deployment identified (§6.2); its status current (`observedGeneration == generation`); the install's process source is the built-in `process.Kube` (§6.3) | the Progressing condition's reason is `ProgressDeadlineExceeded`, which the extractor reads as not progressing (`process/kube.go:130`), and at least one ready replica (`process.go:434`). A `ProgressDeadlineExceeded` on stale status never decides: the extractor accepts it before it checks the generation, so the offline guard runs first |
 | rollouts | 021 · proxy | could not check | — | see §7.3 |
 | watched namespaces | 004 | could not check | — | see §7.3 |
 | backend endpoints | 023 | could not check | — | see §7.3 |
@@ -263,8 +274,8 @@ Finding IDs rank siblings and can move when a sibling clears (`pkg/health/identi
 
 | Code · branch | Subject | Meaning key | Reason token | Legacy report (no comparison data) |
 |---|---|---|---|---|
-| 005 | the controller Deployment | — | `scaled-to-zero` or `not-ready` | match on install, code and resource |
-| 021 · controller | the controller Deployment | — | fixed | match on install, code and resource |
+| 005 | the controller Deployment | — | `scaled-to-zero` or `not-ready` | match on install, code and resource; equality per §8.3 |
+| 021 · controller | the controller Deployment | — | fixed | match on install, code and resource; equality per §8.3 |
 
 Every other code has no comparison data in this release; a recorded entry for it is undecided offline.
 
@@ -302,7 +313,7 @@ type Recorded struct {
 }
 
 type Difference struct {
-	Class      DiffClass // Changed, ClearedOffline, UndecidedOffline, NewOffline
+	Class      DiffClass // Changed, UnchangedReasonUnknown, ClearedOffline, UndecidedOffline, NewOffline
 	Key        string
 	Recorded   *Recorded
 	Recomputed *health.Finding
@@ -315,18 +326,21 @@ The assessed keys stay unexported inside `Result`; only `Compare` reads them. Th
 
 | Class | Rule |
 |---|---|
-| changed | the exact key matches a decided finding; severity or reason token differs |
+| changed | the exact key matches a decided finding; severity differs, or both reason tokens are present and differ |
+| unchanged, reason unknown | a legacy match (§8.1): same severity, and the recorded entry has no reason token. Identity is known, equality of reason is not, so it is not reported as changed (review r4 #4) |
 | cleared offline | the exact key (code, branch, subject, meaning key) is not among the decided findings, **and** that exact key was assessed in this run |
 | undecided offline | any other recorded entry: branch could not check, subject not assessed or conflicted, key missing or ambiguous |
 | new offline | a decided finding whose key no recorded entry has |
 
-The "cleared offline" acceptance case: a recorded 005 for an identified, unconflicted controller Deployment that now has ready replicas equal to desired.
+A match with the same severity and the same reason token is no difference. "Unchanged, reason unknown" is a fifth `DiffClass` value (`UnchangedReasonUnknown`), so a consumer can show that the reason was not compared. It appears only for legacy entries.
+
+The "cleared offline" acceptance case: a recorded 005 for an identified, unconflicted controller Deployment with current status that now has ready replicas equal to desired.
 
 ## 9. Version
 `Version()` reads the build info: the main module's version when the binary is Snellius, else the `github.com/DuncanDoyle/snellius` dependency's version, else `version.Version`, else `unknown`.
 
 ## 10. Plain observations (kgwctl Phase 5)
-`offline.Input` takes observations and list outcomes directly. A live baseline does not come from `cache.ListOnce`, whose snapshot holds transformed facts. The caller lists raw objects, gives each list an ID and outcome, and replaces the observations its overlay changes, with the overlay as their source. A test builds a baseline from plain lists, overlays one changed Deployment, and runs.
+`offline.Input` takes observations and list outcomes directly. A live baseline does not come from `cache.ListOnce`, whose snapshot holds transformed facts. The caller lists raw objects, gives each list an ID and outcome, declares its selected installs in `Input.Installs`, and replaces the observations its overlay changes as §6.2 says. A test builds a baseline from plain lists, declares one install, overlays its controller Deployment with a new ready count, and runs: 005 decides from the overlay. A second test leaves the baseline observation in place next to the overlay and gets "could not check".
 
 ## 11. Writer fields: a cross-repo request to propose (D-155)
 
@@ -364,15 +378,16 @@ Not filed. After approval, one `cross-repo` issue to kgwctl naming E16, additive
 | `payload/deep-json` | `cluster/version.json` not evaluated; `ok.yaml` observed |
 | `hostile/*` | `kgwbundle.Read` refuses each; pins the module version |
 
-Built cases: one omitted workload namespace; one missing proxy replica record; one unlisted resource member; a workload list with a duplicate UID; a controller Deployment whose `install/` and `workloads/` copies differ; a Deployment only in `install/` for a namespace whose `workloads/` list is complete; two Namespace files with equal names and different labels (conflicted); two with equal names and labels (one object).
+Built cases: one omitted workload namespace; one missing proxy replica record; one unlisted resource member; a workload list with a duplicate UID; a controller Deployment whose `install/` and `workloads/` copies differ; a Deployment only in `install/` for a namespace whose `workloads/` list is complete; two Namespace files with equal names and different labels (conflicted); two with equal names and labels (one object); an `events.yaml` whose Events were all older than `Window.Since`, so the list is empty and `Filtered` with `Since` set, never `Complete`.
 
 ### 13.2 Decision tests
 - Matrix: every registered check, branch and code has an entry; offline, every branch other than 005 and the controller 021 reads could not check, including those that return OK with no findings live.
 - Dependent outputs: a check that reads another check's output sees the rewritten output, not the live one.
 - Roll-up: a could-not-check result makes the install `unknown`; no offline install reads `Healthy`.
-- 005: not ready and scaled to zero decide; a recorded 005 on a now-ready Deployment clears (acceptance case); a conflicted Deployment reads could not check; an install the manifest does not list reads could not check; `InstallsOmitted` above 0 still decides the listed installs; `writer/clean` decides 005.
-- 021 controller: the deadline reason with one ready replica decides; zero ready replicas give no finding; a recorded 021 clears only on its exact key.
-- Comparison: exact keys; legacy entries per §8.1; any other code's recorded entry is undecided; the reason token comes from `Finding.Compare`.
+- 005: not ready and scaled to zero decide; a recorded 005 on a now-ready Deployment with current status clears (acceptance case); `generation: 2` with `observedGeneration: 1` reads could not check and does not clear, even when the old status shows all replicas ready; `spec.replicas: 0` with stale status still decides "scaled to 0"; a conflicted Deployment reads could not check; an install `Input.Installs` does not list reads could not check; `InstallsOmitted` above 0 still decides the listed installs; `writer/clean` decides 005.
+- 021 controller: the deadline reason with one ready replica and current status decides; `generation: 2` with `observedGeneration: 1` and an old `ProgressDeadlineExceeded` reads could not check; zero ready replicas give no finding; a pack with a custom process source reads could not check and a recorded 021 stays undecided (§6.3); a recorded 021 clears only on its exact key.
+- Comparison: exact keys; a legacy 005 with the same severity and no reason token gives "unchanged, reason unknown", not changed; a legacy 005 on a now-ready Deployment with current status clears; a legacy 005 with a different severity is changed; any other code's recorded entry is undecided; the reason token comes from `Finding.Compare`.
+- Plain inputs (§6.2, §10): a declared install with an overlaid controller Deployment decides 005 and 021; the overlay left next to the baseline observation reads could not check.
 - Discovery: per-resource fallback; lower-version objects visible; unknown groups in the Catalog.
 - Overlay (§10); a downstream check with a `Hold` reads could not check; two runs on the same input are equal.
 - Assembly against the informer path: equal facts and `Source` fingerprint.
@@ -383,7 +398,7 @@ Built cases: one omitted workload namespace; one missing proxy replica record; o
 
 **Tag:** `v0.10.0`, the next minor after `v0.9.3`. It ships before Phase 9, which then ships as `v0.11.0`.
 
-**Contract, additive within `v0.x` minors:** `pkg/offline` (`Input` and its data types, `Options`, `Run`, `Result`, `Compare`, `Recorded`, `Difference`, the four classes, `Version`), `pkg/offline/frombundle.Input` on kgwbundle `v0.2.1`, the comparison data of §8.1, and the semantics of §5–§8. Promoting a branch is additive. Narrowing what decides, or changing comparison data, is a `decisions.md` entry and a release note.
+**Contract, additive within `v0.x` minors:** `pkg/offline` (`Input` and its data types, `Options`, `Run`, `Result`, `Compare`, `Recorded`, `Difference`, the difference classes of §8.3, `Version`), `pkg/offline/frombundle.Input` on kgwbundle `v0.2.1`, the comparison data of §8.1, and the semantics of §5–§8. Promoting a branch is additive. Narrowing what decides, or changing comparison data, is a `decisions.md` entry and a release note.
 
 **Release gate.** See the plan: the review covers `v0.9.3..candidate`, a clean-module consumer test runs before freeze, and tag-triggered workflows are checked after the tag.
 
