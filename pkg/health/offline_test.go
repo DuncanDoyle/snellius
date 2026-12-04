@@ -294,7 +294,7 @@ func TestOfflineUnattributedFindingWithdrawsTheBranch(t *testing.T) {
 	in := offlineInput(t, w, true)
 	for name, cmp := range map[string]*CompareData{"no data": nil, "other key": {Key: "x", Reason: comparekey.ReasonNotReady}} {
 		rep := &OfflineReport{}
-		fs, cr := offlineRewrite(controllerCheck{}, in, []Finding{{Code: CodeControllerNotReady, Severity: SeverityError, Compare: cmp}},
+		fs, cr := offlineRewrite(controllerCheck{}, in, []Finding{{Code: CodeControllerNotReady, Severity: SeverityError, Compare: cmp, branch: comparekey.BranchControllerNotReady}},
 			ok(controllerCheck{}.Name(), true, in.Now), rep)
 		if len(rep.Assessed) != 0 || len(fs) != 0 || cr.OK || rep.Branches[0].Decided {
 			t.Errorf("%s: assessed %v, findings %+v, result %+v; want could not check", name, rep.Assessed, fs, cr)
