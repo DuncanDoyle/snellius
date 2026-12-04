@@ -324,8 +324,23 @@ func resourceLists(b *kgwbundle.Bundle, in *offline.Input, scopes map[schema.Gro
 				in.Lists = append(in.Lists, offline.List{ID: id, Kind: gk, Namespace: ns, State: offline.NotCollected, Reason: notThisRelease})
 			}
 		}
-		// Only a kind discovery proves cluster-scoped skips the per-namespace lists.
-		if requested != nil && kindScope(scopes, gk) != scopeCluster {
+		// List domains mirror the writer's record paths; discovery only decides evidence.
+		listOf := func(nsDir string) string {
+			if requested == nil || nsDir == "_cluster" {
+				add(dir, "")
+				return dir
+			}
+			add(dir+"/"+nsDir, nsDir)
+			return dir + "/" + nsDir
+		}
+		namespaced := kindScope(scopes, gk) == scopeNamespaced
+		for _, p := range paths[dir] {
+			ps := strings.Split(p, "/")
+			listOf(ps[3])
+			namespaced = namespaced || ps[3] != "_cluster"
+		}
+		// A requested namespace without records still has its list, for a kind read per namespace.
+		if requested != nil && namespaced {
 			for _, ns := range requested {
 				add(dir+"/"+ns, ns)
 			}
@@ -341,15 +356,7 @@ func resourceLists(b *kgwbundle.Bundle, in *offline.Input, scopes map[schema.Gro
 				in.Notes = append(in.Notes, offline.CoverageNote{Input: p, Reason: reason})
 				continue
 			}
-			id, ns := dir, ""
-			if requested != nil && ps[3] != "_cluster" {
-				id, ns = dir+"/"+ps[3], ps[3]
-			}
-			add(id, ns)
-			in.Observations = append(in.Observations, observations(b, in, p, id, []*unstructured.Unstructured{u})...)
-		}
-		if len(ids) == 0 {
-			add(dir, "")
+			in.Observations = append(in.Observations, observations(b, in, p, listOf(ps[3]), []*unstructured.Unstructured{u})...)
 		}
 	}
 }

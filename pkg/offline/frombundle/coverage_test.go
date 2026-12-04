@@ -659,6 +659,15 @@ func TestReviewR1Coverage(t *testing.T) {
 				t.Errorf("%s: %+v; want its namespace's list", id, l)
 			}
 		}
+		// The writer recorded GatewayClass under _cluster: one cluster-wide list, whatever discovery says.
+		for _, l := range c.in.Lists {
+			if strings.HasPrefix(l.ID, classList) && (l.ID != classList || l.Namespace != "") {
+				t.Errorf("%s in %q; want only the cluster-wide GatewayClass list", l.ID, l.Namespace)
+			}
+		}
+		if _, ok := c.listOf(classList); !ok {
+			t.Error("no cluster-wide GatewayClass list")
+		}
 	})
 	t.Run("clipped CRD annotations", func(t *testing.T) {
 		c := read(t, rebuild(t, clean, map[string]func(string) string{kgwbundle.CRDsPath: replace(`"name":`, `"clippedAnnotations": ["a"], "name":`)}))
