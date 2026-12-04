@@ -104,6 +104,14 @@ func assemble(in Input, served []kinds.Served, unknown map[objects.GroupKind]boo
 				a.conflicted[r] = true
 			}
 		}
+		// A Deployment copy that is not a valid Deployment cannot vouch for one that is.
+		if r.Group == deploymentKind.Group && r.Kind == deploymentKind.Kind {
+			for _, o := range obs {
+				if convert(o.Object, &appsv1.Deployment{}) != nil {
+					a.conflicted[r] = true
+				}
+			}
+		}
 		for _, o := range obs {
 			if uid := o.Object.GetUID(); uid != "" && !slices.Contains(claims[uid], r) {
 				claims[uid] = append(claims[uid], r)
@@ -157,42 +165,10 @@ func (a *assembly) close(lists map[string]*listState, byRef map[objects.Ref][]ob
 	}
 }
 
-// sameObject reports whether two observations are one object: equal UID and
-// resourceVersion when both carry the tuple, and equal whole objects (design §5.4).
+// sameObject reports whether two observations are one object: their raw objects
+// are exactly equal, which includes UID and resourceVersion when present (design §5.4).
 func sameObject(x, y *unstructured.Unstructured) bool {
-	if x.GetUID() != "" && x.GetResourceVersion() != "" && y.GetUID() != "" && y.GetResourceVersion() != "" {
-		return x.GetUID() == y.GetUID() && x.GetResourceVersion() == y.GetResourceVersion() &&
-			reflect.DeepEqual(compared(x), compared(y))
-	}
 	return reflect.DeepEqual(x.Object, y.Object)
-}
-
-// compared is u's whole object without condition messages, which redaction may
-// rewrite (§5.6), and managedFields, which describe writers, not the object.
-func compared(u *unstructured.Unstructured) map[string]any {
-	o := maps.Clone(u.Object) // shallow copies; u stays unchanged
-	if m, ok := o["metadata"].(map[string]any); ok {
-		m = maps.Clone(m)
-		delete(m, "managedFields")
-		o["metadata"] = m
-	}
-	if s, ok := o["status"].(map[string]any); ok {
-		if conds, ok := s["conditions"].([]any); ok {
-			s = maps.Clone(s)
-			out := make([]any, len(conds))
-			for i, c := range conds {
-				if m, ok := c.(map[string]any); ok {
-					m = maps.Clone(m)
-					delete(m, "message")
-					c = m
-				}
-				out[i] = c
-			}
-			s["conditions"] = out
-			o["status"] = s
-		}
-	}
-	return o
 }
 
 // keep picks the copy assembly keeps: from a list complete for its domain,

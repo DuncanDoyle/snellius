@@ -7,6 +7,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/DuncanDoyle/snellius/internal/comparekey"
 	"github.com/DuncanDoyle/snellius/pkg/cache"
@@ -142,40 +143,49 @@ func TestDetectorCopyIsNotEvidence(t *testing.T) {
 }
 
 // An independent read and a filtered-list copy with one UID and resourceVersion are one
-// object only when the whole objects are equal, except condition messages and
-// managedFields. Otherwise they conflict, and 005 and 021 could not check, even though
-// assembly keeps the list copy, which here is ready and current (step 5 re-reviews P1).
+// object only when their raw objects are exactly equal. Any other difference conflicts,
+// and 005 and 021 could not check, even though assembly keeps the list copy, which here
+// is ready and current (step 5 re-reviews P1).
 func TestSameVersionOtherContentConflicts(t *testing.T) {
 	recs := []Recorded{
 		{Install: "kgw.kgateway", Code: health.CodeControllerNotReady, Key: key005(controller(1, 1)), Reason: comparekey.ReasonNotReady, Severity: health.SeverityError, Resource: &ctrlRef},
 		{Install: "kgw.kgateway", Code: health.CodeRolloutStuck, Key: key021(ctrlRef), Reason: comparekey.ReasonProgressDeadline, Severity: health.SeverityWarning, Resource: &ctrlRef},
 	}
+	cond := func(msg string) []appsv1.DeploymentCondition {
+		return []appsv1.DeploymentCondition{{Type: appsv1.DeploymentAvailable, Status: corev1.ConditionTrue, Message: msg}}
+	}
 	for _, c := range []struct {
 		name    string
-		read    func(d *appsv1.Deployment) // edits the independent read
+		read    func(d *appsv1.Deployment)         // edits the independent read
+		raw     func(u *unstructured.Unstructured) // edits its raw object, after conversion
 		decides bool
 	}{
+		{"exactly equal", func(*appsv1.Deployment) {}, nil, true},
 		{"status", func(d *appsv1.Deployment) {
 			d.Status.ReadyReplicas, d.Status.Conditions = 0, stuck(1, 1).Status.Conditions
-		}, false},
-		{"labels: only the list copy matches the selector", func(d *appsv1.Deployment) { d.Labels = nil }, false},
-		{"generation", func(d *appsv1.Deployment) { d.Generation = 2 }, false},
-		{"spec", func(d *appsv1.Deployment) { d.Spec.MinReadySeconds = 5 }, false},
-		{"condition message", func(d *appsv1.Deployment) {
-			d.Status.Conditions = []appsv1.DeploymentCondition{{Type: appsv1.DeploymentAvailable, Status: corev1.ConditionTrue, Message: "redacted"}}
-		}, true},
+		}, nil, false},
+		{"labels: only the list copy matches the selector", func(d *appsv1.Deployment) { d.Labels = nil }, nil, false},
+		{"annotations", func(d *appsv1.Deployment) { d.Annotations = map[string]string{"note": "x"} }, nil, false},
+		{"generation", func(d *appsv1.Deployment) { d.Generation = 2 }, nil, false},
+		{"spec", func(d *appsv1.Deployment) { d.Spec.MinReadySeconds = 5 }, nil, false},
+		{"condition message", func(d *appsv1.Deployment) { d.Status.Conditions = cond("redacted") }, nil, false},
 		{"managedFields", func(d *appsv1.Deployment) {
 			d.ManagedFields = []metav1.ManagedFieldsEntry{{Manager: "other-writer", Operation: metav1.ManagedFieldsOperationUpdate}}
-		}, true},
+		}, nil, false},
+		{"invalid independent copy (managedFields: {})", func(*appsv1.Deployment) {}, func(u *unstructured.Unstructured) {
+			u.Object["metadata"].(map[string]any)["managedFields"] = map[string]any{}
+		}, false},
 	} {
 		listed := controller(1, 1)
 		read := listed.DeepCopy()
 		c.read(read)
 		if c.name == "condition message" {
-			listed.Status.Conditions = slices.Clone(read.Status.Conditions)
-			listed.Status.Conditions[0].Message = "original"
+			listed.Status.Conditions = cond("original")
 		}
 		in := plain(t, read, true)
+		if c.raw != nil {
+			c.raw(in.Observations[0].Object)
+		}
 		in.Observations = append(in.Observations, Observation{Object: toU(t, listed), Source: "list", List: "deps"})
 		in.Lists = []List{{ID: "deps", Kind: deploymentKind, Namespace: read.Namespace, State: Filtered}}
 		r := run(t, in)
@@ -196,6 +206,21 @@ func TestSameVersionOtherContentConflicts(t *testing.T) {
 				t.Errorf("%s: recorded %s: %s; want %s", c.name, d.Recorded.Code, d.Class, want)
 			}
 		}
+	}
+}
+
+// A Deployment copy that does not convert to a Deployment conflicts its object, even
+// when every copy is the same.
+func TestInvalidDeploymentCopyConflicts(t *testing.T) {
+	in := plain(t, controller(1, 1), true)
+	in.Observations[0].Object.Object["metadata"].(map[string]any)["managedFields"] = map[string]any{}
+	in.Observations = append(in.Observations, Observation{Object: in.Observations[0].Object.DeepCopy(), Source: "get"})
+	_, asm, err := config(in, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !asm.conflicted[ctrlRef] || len(asm.controllers) != 0 {
+		t.Errorf("conflicted %v, controllers %v; want conflicted and not identified", asm.conflicted, asm.controllers)
 	}
 }
 
