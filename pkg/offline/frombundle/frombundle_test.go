@@ -297,9 +297,11 @@ func TestUnusableEvidenceBlocks(t *testing.T) {
 		{".nan in the workload copy", map[string]func(string) string{workloadCopy: replace(`(\n(\s+)replicas: 1\n)`, "${1}${2}x: .nan\n")}, true, nil},
 		// The evidence gate refuses a truncated member, but its intact bytes still yield its UIDs.
 		{"workload list marked truncated, payload intact", nil, true, truncated},
-		// A truncated copy whose bytes do not parse may hold another version: the
-		// namespace's independent Deployment reads are withheld, so nothing is identified.
-		{"workload list truncated and unparseable", map[string]func(string) string{workloadCopy: func(string) string { return "items: [\n" }}, false, truncated},
+		// A truncated copy whose bytes do not parse may hold another version: Deployment
+		// evidence in its namespace is incomplete, so no read qualifies.
+		{"workload list truncated and unparseable", map[string]func(string) string{workloadCopy: func(string) string { return "items: [\n" }}, true, truncated},
+		// Codex r3 case 1: cut after `items:`, which parses as null and recovers no UID.
+		{"workload list cut after items:", map[string]func(string) string{workloadCopy: func(string) string { return "apiVersion: v1\nitems:\n" }}, true, truncated},
 		{"-0.0 in the workload copy, 0 in the install copy", map[string]func(string) string{
 			workloadCopy: replace(`(\n(\s+)readyReplicas: 1\n)`, "${1}${2}unavailableReplicas: -0.0\n"),
 			installCopy:  replace(`(\n(\s+)readyReplicas: 1\n)`, "${1}${2}unavailableReplicas: 0\n"),
@@ -336,6 +338,50 @@ func TestUnusableEvidenceBlocks(t *testing.T) {
 		recs := []offline.Recorded{recorded005(true), recorded021(true)}
 		if got := classes(offline.Compare(recs, r)); !slices.Equal(got, []offline.DiffClass{offline.UndecidedOffline, offline.UndecidedOffline}) {
 			t.Errorf("%s: recorded 005 and 021 %v; want undecided offline", c.name, got)
+		}
+	}
+}
+
+// Design §6.2's coarse rule: when any Deployment copy the writer recorded as ok in the
+// namespace is not fully usable, no read qualifies there, even beside a complete workload
+// list (Codex q8 r3 case 2). A copy the writer never wrote (a denied record) does not count.
+func TestDeploymentEvidenceIncomplete(t *testing.T) {
+	clean := fixture(t, "writer/clean.tar.gz")
+	const resPath = "resources/apps/Deployment/kgateway-system/kgateway.yaml"
+	wrongSize := func(p string) func(map[string]any) {
+		return manifestItems(p, func(m map[string]any) { m["size"] = float64(7) })
+	}
+	for _, c := range []struct {
+		name    string
+		archive []byte
+		decides bool
+	}{
+		{"install member size mismatch", rebuild(t, clean, nil, wrongSize(installCopy)), false},
+		{"blind resources/apps/Deployment member", rebuild(t, renamed(t, clean, installCopy, resPath), nil, wrongSize(resPath)), false},
+		{"denied workload list: the install read decides", rebuild(t, clean, nil, manifestItems(workloadCopy, func(m map[string]any) { m["status"], m["reason"] = "denied", "403" })), true},
+	} {
+		r, err := offline.Run(context.Background(), input(t, c.archive), offline.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(r.Installs) != 1 {
+			t.Fatalf("%s: installs %+v; want one", c.name, r.Installs)
+		}
+		for _, check := range []string{"controller pods", "stuck rollouts"} {
+			if got := slices.Contains(outcome(r.Installs[0], check), decidedState); got != c.decides {
+				t.Errorf("%s: %s %v; want decided %v", c.name, check, outcome(r.Installs[0], check), c.decides)
+			}
+		}
+		want := offline.UndecidedOffline
+		if c.decides {
+			want = offline.ClearedOffline
+		}
+		recs := []offline.Recorded{recorded005(true), recorded021(true)}
+		if got := classes(offline.Compare(recs, r)); !slices.Equal(got, []offline.DiffClass{want, want}) {
+			t.Errorf("%s: recorded 005 and 021 %v; want %s", c.name, got, want)
+		}
+		if !c.decides && !slices.ContainsFunc(r.Coverage, func(n offline.CoverageNote) bool { return strings.Contains(n.Reason, "Deployment evidence incomplete") }) {
+			t.Errorf("%s: coverage %+v; want the incomplete-evidence note", c.name, r.Coverage)
 		}
 	}
 }

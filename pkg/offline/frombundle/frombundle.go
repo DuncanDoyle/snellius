@@ -112,7 +112,7 @@ func Input(b *kgwbundle.Bundle) (offline.Input, error) {
 		}
 	}
 	resourceLists(b, &in, scopes)
-	withholdBlind(b, &in, m.Items)
+	deploymentEvidence(b, &in, m.Items)
 	namespaceLists(&in, m.Scope, nsFiles)
 	in.Lists = append(in.Lists, proxyList(b))
 	in.Notes = append(in.Notes, crdNote(b))
@@ -553,38 +553,52 @@ func unusableUIDs(b *kgwbundle.Bundle, p string) []offline.Observation {
 	return out
 }
 
-// withholdBlind drops the independent Deployment reads of each namespace where the
-// writer wrote a Deployment copy whose UIDs cannot be recovered (blindCopy): that copy
-// may be another version, so 005 and the controller 021 cannot decide there.
-func withholdBlind(b *kgwbundle.Bundle, in *offline.Input, items []kgwbundle.Item) {
-	blind := map[string]string{} // namespace → the blind member
+// deploymentEvidence applies design §6.2's coarse rule. In a namespace where any
+// Deployment copy the writer recorded as ok is not fully usable evidence, no read of a
+// Deployment qualifies: its independent reads move to a not-collected list and its
+// Deployments lists stop counting as complete, so 005 and the controller 021 read could not check there.
+func deploymentEvidence(b *kgwbundle.Bundle, in *offline.Input, items []kgwbundle.Item) {
+	deployment := installKinds[false]
+	incomplete := map[string]string{} // namespace → why
 	for _, it := range items {
 		ps := strings.Split(it.Path, "/")
-		var ns string
+		var ns, why string
 		switch {
 		case len(ps) == 3 && ps[0] == "workloads" && ps[2] == "deployments.yaml":
 			ns = ps[1]
-		case len(ps) == 5 && ps[0] == "resources" && ps[1] == "apps" && ps[2] == "Deployment":
+			objs, reason := decodeList(b, it.Path)
+			if why = reason; why == "" {
+				why = checkItems(objs, deployment, ns)
+			}
+		case len(ps) == 3 && ps[0] == "install" && ps[1] != "_cluster":
+			ns = ps[1]
+			_, why = objectAt(b, it.Path, deployment, ns, strings.TrimSuffix(ps[2], ".yaml"))
+		case len(ps) == 5 && ps[0] == "resources" && ps[1] == deployment.Group && ps[2] == deployment.Kind:
 			ns = ps[3]
+			_, why = objectAt(b, it.Path, deployment, ns, strings.TrimSuffix(ps[4], ".yaml"))
 		default:
 			continue
 		}
-		if _, done := blind[ns]; !done && blindCopy(b, it.Path) {
-			blind[ns] = it.Path
+		wrote := slices.ContainsFunc(b.Records(it.Path), func(r kgwbundle.Record) bool { return r.Status == kgwbundle.ItemOK })
+		if _, seen := incomplete[ns]; why != "" && wrote && !seen {
+			incomplete[ns] = it.Path + ": " + why
 		}
 	}
-	if len(blind) == 0 {
-		return
-	}
-	in.Observations = slices.DeleteFunc(in.Observations, func(o offline.Observation) bool {
-		r := objects.RefOf(o.Object)
-		p, isBlind := blind[r.Namespace]
-		if o.List != "" || o.Object.GetKind() != "Deployment" || r.Group != "apps" || !isBlind {
-			return false
+	for ns, why := range incomplete {
+		id := "deployment-evidence/" + ns
+		reason := "Deployment evidence incomplete: " + why
+		in.Lists = append(in.Lists, offline.List{ID: id, Kind: deployment, Namespace: ns, State: offline.NotCollected, Reason: reason})
+		for i, l := range in.Lists {
+			if l.Kind == deployment && l.Namespace == ns && l.State == offline.Complete {
+				in.Lists[i].State, in.Lists[i].Reason = offline.NotCollected, reason
+			}
 		}
-		in.Notes = append(in.Notes, offline.CoverageNote{Input: o.Source, Reason: "withheld: " + p + " holds a copy whose UIDs cannot be read"})
-		return true
-	})
+		for i, o := range in.Observations {
+			if r := objects.RefOf(o.Object); o.List == "" && r.Group == deployment.Group && r.Kind == deployment.Kind && r.Namespace == ns {
+				in.Observations[i].List = id
+			}
+		}
+	}
 }
 
 // committedRaw decodes the committed bytes of p under kgwbundle's YAML limits,
@@ -599,16 +613,6 @@ func committedRaw(b *kgwbundle.Bundle, p string) (any, bool) {
 		return nil, false
 	}
 	return raw, true
-}
-
-// blindCopy reports whether the writer wrote a copy of p (an ok record) whose UIDs
-// cannot be recovered: its bytes are not committed or do not parse. Such a copy may
-// hold another version of an object, so no other read of that object can be the only proof.
-func blindCopy(b *kgwbundle.Bundle, p string) bool {
-	if _, ok := committedRaw(b, p); ok {
-		return false
-	}
-	return slices.ContainsFunc(b.Records(p), func(r kgwbundle.Record) bool { return r.Status == kgwbundle.ItemOK })
 }
 
 // decode reads the objects of the item at p: one object, or the items of a
