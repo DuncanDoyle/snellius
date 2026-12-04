@@ -2005,3 +2005,14 @@ Measured on the reference machine, 5 runs per world:
 **Alternatives:** keep fixing the rules case by case (rejected: not converging, and nothing in this release reads the result).
 
 **Consequences:** kgwctl's coverage view shows Gateway API resources as observed but not complete on every `v0.10.0` bundle. Format 0 bundles keep no resource observations, because nothing proves their versions. Step 4 shrinks: the removed completeness code is not shipped.
+
+## D-159 — Offline threat model: buggy or partial writer output, not a hostile bundle (2026-12-04, bundle library step 5 and Q8)
+**Status:** accepted by the parent during implementation, owner to confirm.
+
+**Context:** Step 5's seven Codex rounds and the Q8 review kept finding inputs that could clear a recorded finding, each crafted by hand: `-0.0` against `0`, a fractional `json.Number`, an `int32` overflow, an `items` array inside a single object, `.nan`. A bundle is one archive. It also holds the check report that the recorded findings come from, so whoever can craft its objects can also delete a recorded finding. No offline rule can protect a comparison against the author of the bundle.
+
+**Decision:** Offline runs defend against writer output that is buggy, cut, filtered, redacted, partial or inconsistent between copies. That output must never read as complete, healthy or cleared (design §1). They do not try to defend against a bundle crafted to deceive; its integrity is the reader's job (`kgwbundle.Read` and its hostile fixtures) and, for trust, the job of how the bundle was obtained. Two general rules cover malformed encodings without per-case patches: an observation of a typed kind is evidence only when raw → typed → raw is the identity, checked at the first decode; and an observation that is unusable for any reason keeps its UID as a claim that conflicts every other copy. Further findings that need a crafted encoding are out of scope for `v0.10.0` unless they break one of these two rules.
+
+**Alternatives:** keep patching each crafted case (rejected: not converging, and it buys no protection against an author who controls the recorded findings).
+
+**Consequences:** kgwctl and Snellius bundle mode should state that offline results are only as trustworthy as the bundle's origin. A signed or checksummed bundle is a kgwctl topic, not a library one.
