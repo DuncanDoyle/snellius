@@ -346,10 +346,10 @@ func TestUnusableEvidenceBlocks(t *testing.T) {
 	}
 }
 
-// Design §6.2's coarse rule: when any Deployment copy the writer recorded as ok in the
-// namespace is not fully usable, no read qualifies there, even beside a complete workload
-// list (Codex q8 r3 case 2). A copy the writer never wrote (a denied record) does not count.
-func TestDeploymentEvidenceIncomplete(t *testing.T) {
+// Design §6.2 rule 4, the clean-capture gate: any gap anywhere in the bundle leaves the
+// controller branches undecided, even beside a complete workload list. A copy the writer
+// never wrote (a denied or failed record) is no gap.
+func TestCleanCaptureGate(t *testing.T) {
 	clean := fixture(t, "writer/clean.tar.gz")
 	const resPath = "resources/apps/Deployment/kgateway-system/kgateway.yaml"
 	const otherRes = "resources/apps/Deployment/kgateway-system/other.yaml"
@@ -384,6 +384,37 @@ func TestDeploymentEvidenceIncomplete(t *testing.T) {
 			},
 			kgwbundle.ServedPath: func(string) string { return "{" },
 		}), false},
+		// Codex q8 r6 #1: the same rejection with no UID to recover still blocks.
+		{"uid-less resources Deployment rejected on discovery", rebuild(t, renamed(t, clean, routeList+"/default/example.yaml", otherRes), map[string]func(string) string{
+			otherRes: func(string) string {
+				return "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: other\n  namespace: kgateway-system\n  resourceVersion: \"5\"\n" +
+					"spec:\n  template:\n    spec:\n      automountServiceAccountToken: \"[redacted]\"\n"
+			},
+			kgwbundle.ServedPath: func(string) string { return "{" },
+		}), false},
+		// A uid-less member rejected for a path mismatch: its rejection is the only gap.
+		{"uid-less resources Deployment that does not match its path", rebuild(t, renamed(t, clean, routeList+"/default/example.yaml", otherRes), map[string]func(string) string{
+			otherRes: func(string) string {
+				return "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: another\n  namespace: kgateway-system\n  resourceVersion: \"5\"\n"
+			},
+		}), false},
+		// Codex q8 r6 P3: a manifest that is not whole, with every member committed.
+		{"manifest not whole, all members committed", rebuild(t, clean, nil, func(item map[string]any) { item["itemsOmitted"] = 1 }), false},
+		// Codex q8 r6 P2 #4: a size-mismatched controller log blocks every decision.
+		{"controller log size mismatch", rebuild(t, clean, nil, wrongSize("controller/kgateway-system/kgateway-7d9f8b6c5-abcde/logs/kgateway.log")), false},
+		// Codex q8 r6 P2 #3: InstallsOmitted with nil WorkloadNamespaces and a failed install GET.
+		// The nil scope makes the workload lists need a whole manifest (§5.3), and
+		// InstallsOmitted makes it not whole, so no copy qualifies: could not check.
+		{"installs omitted, nil workload scope, failed install GET", transform(t, clean, func(rel string, data []byte) (string, []byte) {
+			if rel == installCopy {
+				return "", nil
+			}
+			return rel, data
+		}, manifestItems(installCopy, func(m map[string]any) { m["status"], m["reason"] = "failed", "get failed" }), func(item map[string]any) {
+			s := item["scope"].(map[string]any)
+			s["installsOmitted"] = 2
+			delete(s, "workloadNamespaces")
+		}), false},
 		// Codex q8 r5 #2: the install record is cut from the manifest; its payload stays and disagrees.
 		{"install copy unlisted and disagreeing", rebuild(t, clean, map[string]func(string) string{installCopy: replace(`(\n\s+)readyReplicas: 1\n`, "${1}readyReplicas: 0\n")},
 			func(item map[string]any) {
@@ -410,8 +441,12 @@ func TestDeploymentEvidenceIncomplete(t *testing.T) {
 		if got := classes(offline.Compare(recs, r)); !slices.Equal(got, []offline.DiffClass{want, want}) {
 			t.Errorf("%s: recorded 005 and 021 %v; want %s", c.name, got, want)
 		}
-		if !c.decides && !slices.ContainsFunc(r.Coverage, func(n offline.CoverageNote) bool { return strings.Contains(n.Reason, "Deployment evidence incomplete") }) {
-			t.Errorf("%s: coverage %+v; want the incomplete-evidence note", c.name, r.Coverage)
+		// The InstallsOmitted row is a clean capture; it reads could not check because no copy qualifies.
+		gapless := strings.HasPrefix(c.name, "installs omitted")
+		if !c.decides && !gapless && !slices.ContainsFunc(r.Coverage, func(n offline.CoverageNote) bool {
+			return n.Input == "capture" && strings.Contains(n.Reason, "not clean")
+		}) {
+			t.Errorf("%s: coverage %+v; want the clean-capture note", c.name, r.Coverage)
 		}
 	}
 }

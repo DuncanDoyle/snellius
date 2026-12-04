@@ -445,8 +445,30 @@ func TestDeploymentEvidenceGate(t *testing.T) {
 				t.Errorf("%s: recorded %s: %s; want undecided", name, d.Recorded.Code, d.Class)
 			}
 		}
-		if !slices.ContainsFunc(r.Coverage, func(n CoverageNote) bool { return n.Input == "namespace kgw" }) {
-			t.Errorf("%s: coverage %+v; want the incomplete-evidence note", name, r.Coverage)
+		if !slices.ContainsFunc(r.Coverage, func(n CoverageNote) bool { return n.Input == "capture" }) {
+			t.Errorf("%s: coverage %+v; want the clean-capture note", name, r.Coverage)
+		}
+	}
+}
+
+// Codex q8 r6 #2: an unreadable item tied to a namespaced Deployments list, with neither a
+// namespace nor a UID of its own, still leaves a healthy independent read undecided.
+func TestUnreadableListItemBlocks(t *testing.T) {
+	recs := []Recorded{
+		{Install: "kgw.kgateway", Code: health.CodeControllerNotReady, Key: key005(controller(1, 1)), Reason: comparekey.ReasonNotReady, Severity: health.SeverityError, Resource: &ctrlRef},
+		{Install: "kgw.kgateway", Code: health.CodeRolloutStuck, Key: key021(ctrlRef), Reason: comparekey.ReasonProgressDeadline, Severity: health.SeverityWarning, Resource: &ctrlRef},
+	}
+	in := plain(t, controller(1, 1), true)
+	item := &unstructured.Unstructured{Object: map[string]any{"kind": int64(7), "metadata": map[string]any{"name": "x"}}}
+	in.Observations = append(in.Observations, Observation{Object: item, Source: "list", List: "deps"})
+	in.Lists = []List{{ID: "deps", Kind: deploymentKind, Namespace: "kgw", State: Complete}}
+	r := run(t, in)
+	if decided(r) || branchState(r, "stuck rollouts", comparekey.BranchRolloutController) == branchDecided {
+		t.Errorf("branches %+v; want 005 and 021 could not check", r.Installs[0].Branches)
+	}
+	for _, d := range Compare(recs, r) {
+		if d.Class != UndecidedOffline {
+			t.Errorf("recorded %s: %s; want undecided", d.Recorded.Code, d.Class)
 		}
 	}
 }

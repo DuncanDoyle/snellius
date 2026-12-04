@@ -57,9 +57,6 @@ type Observation struct {
 	Source, List string
 	// Observed is when it was read; zero when the source does not say.
 	Observed Window
-	// rawKind and rawNamespace are what normalization could still read of an
-	// observation it found unusable, for the Deployment evidence gate (design §6.2).
-	rawKind, rawNamespace string
 }
 
 // ListState is what one list proves about its listing domain.

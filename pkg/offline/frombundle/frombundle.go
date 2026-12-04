@@ -112,7 +112,7 @@ func Input(b *kgwbundle.Bundle) (offline.Input, error) {
 		}
 	}
 	resourceLists(b, &in, scopes)
-	deploymentEvidence(b, &in, m.Items)
+	cleanCapture(b, &in, m.Items)
 	namespaceLists(&in, m.Scope, nsFiles)
 	in.Lists = append(in.Lists, proxyList(b))
 	in.Notes = append(in.Notes, crdNote(b))
@@ -161,11 +161,13 @@ func wholeBesideInstalls(b *kgwbundle.Bundle) (bool, string) {
 // It also returns each served kind's scope, per group version and kind; rows that disagree make it unknown.
 func discovery(b *kgwbundle.Bundle, in *offline.Input) (offline.Discovery, map[schema.GroupVersionKind]int) {
 	if len(b.Missing()) > 0 {
+		in.Observations = append(in.Observations, gap(kgwbundle.ServedPath))
 		return offline.Discovery{}, nil
 	}
 	s, _, reason := kgwbundle.DecodeServed(b)
 	if reason != "" {
 		in.Notes = append(in.Notes, offline.CoverageNote{Input: kgwbundle.ServedPath, Reason: string(reason)})
+		in.Observations = append(in.Observations, gap(kgwbundle.ServedPath))
 		return offline.Discovery{}, nil
 	}
 	gvs := map[string]offline.GroupVersion{}
@@ -541,128 +543,60 @@ func observations(b *kgwbundle.Bundle, in *offline.Input, p, list string, objs [
 // object that claims one of their UIDs (design §5.4), so an unusable item still blocks its UIDs.
 // They come from the committed bytes under kgwbundle's YAML limits, whatever the evidence
 // gate said, so a truncated or unverified member still blocks.
+// A rejected member the writer wrote (an ok record) is always at least one such
+// observation, so the clean-capture gate sees it; a denied or failed record wrote no copy.
 func unusableUIDs(b *kgwbundle.Bundle, p string) []offline.Observation {
+	var out []offline.Observation
+	if wrote(b, p) {
+		out = append(out, gap(p))
+	}
 	raw, ok := committedRaw(b, p)
 	if !ok {
-		return nil
+		return out
 	}
 	m, _ := raw.(map[string]any)
 	objs := []any{m}
 	if its, ok := m["items"].([]any); ok {
 		objs = append(objs, its...)
 	}
-	kind, ns := pathKind(p)
-	var out []offline.Observation
 	for _, o := range objs {
 		obj, _ := o.(map[string]any)
 		meta, _ := obj["metadata"].(map[string]any)
 		if uid, _ := meta["uid"].(string); uid != "" {
-			// The kind and namespace the path implies, so the Deployment evidence gate counts it (design §6.2 rule 4).
-			stub := map[string]any{"metadata": map[string]any{"uid": uid, "namespace": ns}}
-			if kind != "" {
-				stub["kind"] = kind
-			}
-			out = append(out, offline.Observation{Object: &unstructured.Unstructured{Object: stub}, Source: p})
+			out = append(out, offline.Observation{Object: &unstructured.Unstructured{Object: map[string]any{"metadata": map[string]any{"uid": uid}}}, Source: p})
 		}
 	}
 	return out
 }
 
-// pathKind is the kind and namespace a member path implies: resources/<group>/<Kind>/<ns>/…,
-// workloads/<ns>/<file> or install/<ns>/…; "" for what it does not say.
-func pathKind(p string) (kind, ns string) {
-	ps := strings.Split(p, "/")
-	switch {
-	case len(ps) == 5 && ps[0] == "resources":
-		kind, ns = ps[2], ps[3]
-	case len(ps) == 3 && ps[0] == "workloads":
-		ns = ps[1]
-		switch ps[2] {
-		case "namespace.yaml":
-			kind = namespaceKind.Kind
-		case "events.yaml":
-			kind = eventKind.Kind
-		default:
-			kind = workloadKinds[ps[2]].Kind
-		}
-	case len(ps) == 3 && ps[0] == "install":
-		kind, ns = installKinds[ps[1] == "_cluster"].Kind, ps[1]
-	}
-	if ns == "_cluster" {
-		ns = ""
-	}
-	return kind, ns
+// gap is an observation of p that could not be read: assembly drops it and the
+// clean-capture gate (design §6.2 rule 4) blocks the controller branches.
+func gap(p string) offline.Observation { return offline.Observation{Source: p} }
+
+// wrote reports whether the writer wrote a copy of p: a record of p is ok.
+func wrote(b *kgwbundle.Bundle, p string) bool {
+	return slices.ContainsFunc(b.Records(p), func(r kgwbundle.Record) bool { return r.Status == kgwbundle.ItemOK })
 }
 
-// deploymentEvidence applies design §6.2's coarse rule. In a namespace where any
-// Deployment copy the writer recorded as ok is not fully usable evidence, no read of a
-// Deployment qualifies: its independent reads move to a not-collected list and its
-// Deployments lists stop counting as complete, so 005 and the controller 021 read could not check there.
-func deploymentEvidence(b *kgwbundle.Bundle, in *offline.Input, items []kgwbundle.Item) {
-	deployment := installKinds[false]
-	incomplete := map[string]string{} // namespace → why
+// cleanCapture adds a gap observation (gap) for each bundle-level gap the clean-capture
+// gate covers (design §6.2 rule 4): a manifest that is not whole beside InstallsOmitted,
+// a member without a record, and an item the writer recorded as ok that is not usable
+// evidence, in any directory. Rejections of read members add their own in unusableUIDs.
+func cleanCapture(b *kgwbundle.Bundle, in *offline.Input, items []kgwbundle.Item) {
+	if whole, why := wholeBesideInstalls(b); !whole {
+		in.Observations = append(in.Observations, gap(kgwbundle.ManifestFile+" ("+why+")"))
+	}
+	for _, p := range b.Unlisted() {
+		in.Observations = append(in.Observations, gap(p))
+	}
+	seen := map[string]bool{}
 	for _, it := range items {
-		ps := strings.Split(it.Path, "/")
-		var ns, why string
-		switch {
-		case len(ps) == 3 && ps[0] == "workloads" && ps[2] == "deployments.yaml":
-			ns = ps[1]
-			objs, reason := decodeList(b, it.Path)
-			if why = reason; why == "" {
-				why = checkItems(objs, deployment, ns)
-			}
-		case len(ps) == 3 && ps[0] == "install" && ps[1] != "_cluster":
-			ns = ps[1]
-			_, why = objectAt(b, it.Path, deployment, ns, strings.TrimSuffix(ps[2], ".yaml"))
-		case len(ps) == 5 && ps[0] == "resources" && ps[1] == deployment.Group && ps[2] == deployment.Kind:
-			ns = ps[3]
-			_, why = objectAt(b, it.Path, deployment, ns, strings.TrimSuffix(ps[4], ".yaml"))
-		default:
+		if seen[it.Path] {
 			continue
 		}
-		wrote := slices.ContainsFunc(b.Records(it.Path), func(r kgwbundle.Record) bool { return r.Status == kgwbundle.ItemOK })
-		if _, seen := incomplete[ns]; why != "" && wrote && !seen {
-			incomplete[ns] = it.Path + ": " + why
-		}
-	}
-	// A manifest that is not whole, or a member without a record, can hide a written copy anywhere.
-	whole, why := wholeBesideInstalls(b)
-	if len(b.Unlisted()) > 0 {
-		whole, why = false, "a member has no record"
-	}
-	if !whole {
-		mark := func(ns string) {
-			if _, seen := incomplete[ns]; !seen {
-				incomplete[ns] = "the manifest is not whole: " + why
-			}
-		}
-		for _, o := range in.Observations {
-			if r := objects.RefOf(o.Object); r.Group == deployment.Group && r.Kind == deployment.Kind {
-				mark(r.Namespace)
-			}
-		}
-		for _, l := range in.Lists {
-			if l.Kind == deployment {
-				mark(l.Namespace)
-			}
-		}
-		for _, s := range in.Installs {
-			mark(s.Namespace)
-		}
-	}
-	for ns, why := range incomplete {
-		id := "deployment-evidence/" + ns
-		reason := "Deployment evidence incomplete: " + why
-		in.Lists = append(in.Lists, offline.List{ID: id, Kind: deployment, Namespace: ns, State: offline.NotCollected, Reason: reason})
-		for i, l := range in.Lists {
-			if l.Kind == deployment && l.Namespace == ns && l.State == offline.Complete {
-				in.Lists[i].State, in.Lists[i].Reason = offline.NotCollected, reason
-			}
-		}
-		for i, o := range in.Observations {
-			if r := objects.RefOf(o.Object); o.List == "" && r.Group == deployment.Group && r.Kind == deployment.Kind && r.Namespace == ns {
-				in.Observations[i].List = id
-			}
+		seen[it.Path] = true
+		if _, reason := kgwbundle.ItemEvidence(b, it.Path); reason != "" && wrote(b, it.Path) {
+			in.Observations = append(in.Observations, gap(it.Path))
 		}
 	}
 }
