@@ -130,7 +130,7 @@ func result(in Input, m *engine.Model, asm *assembly) *Result {
 
 // Compare classifies recorded against r per finding on exact comparison keys.
 // A recorded entry without comparison data matches on install, code and
-// resource for KGWUI-005 only; every other one is undecided offline.
+// resource for KGWUI-005 and the controller KGWUI-021 only; every other one is undecided offline.
 func Compare(recorded []Recorded, r *Result) []Difference {
 	decided := map[string]*health.Finding{}
 	var order []string

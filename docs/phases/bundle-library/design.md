@@ -153,7 +153,9 @@ The caller reads the archive with `kgwbundle.Read`. The error is for a programmi
 - `health.Input.Offline` and `engine.Config.Offline` (`*health.Offline`); the engine builds `health.Input` (`pkg/engine/engine.go:484`).
 - `health.AvailNotCollected`.
 - `health.Finding.Compare *health.CompareData` (`json:"-"`): comparison key and reason token (§8.1), set by the producing branch before IDs are ranked.
-- `health.Offline` and its `Controllers` (`map[types.UID]objects.Ref`): the identified controller Deployments, each UID with its Deployment (§6.2).
+- `health.Offline` and its `Controllers` (`map[types.UID]*appsv1.Deployment`): the identified controller Deployments as captured, by UID (§6.2). 005 and the controller 021 decide only when the install's Deployment matches the captured copy in ref, UID, `resourceVersion`, `metadata.generation`, `spec.replicas` and the whole status, so a detector's own copy is never evidence.
+- `health.Offline.BuiltInProcess`: true when the install's process source is the built-in `process.Kube` (§6.3). The engine derives it per install from that install's `Hooks.Process`, on a copy of `Config.Offline`.
+- `internal/comparekey`: the emitted keys and tokens as Go names (`Key`, `Parse`, `BranchControllerNotReady`, `ReasonScaledToZero`, `ReasonNotReady`, `BranchRolloutController`, `BranchRolloutProxy`, `ReasonProgressDeadline`). The names are implementation wiring; their string values are stable (§7.2, §8.1).
 - `health.Report.Offline *health.OfflineReport` (`json:"-"`), nil live: the assessed keys and per-branch outcomes `pkg/offline` reads.
 - `health.OfflineReport` and `health.OfflineBranch`: the types of that report.
 - `setup.EngineConfig`: the client-free engine configuration Build and an offline run share (§6.1).
@@ -213,7 +215,7 @@ The writer reads some objects twice: controller Deployments in `install/` and `w
 The install ID in the result is the engine's, which is the same form kgwctl records (`<namespace>.<name>`).
 
 ### 6.3 Process data for controller 021 (review r4 #2)
-The live rollout check reads the install's `process.Source` hook (`pkg/health/process.go:432`). A pack may supply its own source, which can report no rollout even when the captured Deployment shows one. Offline, the controller case of 021 decides only when the install's process source is the built-in `process.Kube`. With any other source the branch reads "could not check".
+The live rollout check reads the install's `process.Source` hook (`pkg/health/process.go:432`). A pack may supply its own source, which can report no rollout even when the captured Deployment shows one. Offline, the controller case of 021 decides only when the install's process source is the built-in `process.Kube`. Only the value type `process.Kube` counts: a pointer to it, a wrapper around it, or no source reads as another source. With any other source the branch reads "could not check".
 
 Why could not check, and not "ignore the hook": a pack supplies its own source when Deployments do not describe its processes, for example on another platform. Reading the Deployment anyway would decide from evidence the pack says is not authoritative. Failing closed keeps the hook's meaning and cannot clear a finding by accident. A test registers a pack with a custom source that returns no rollout and checks that 021 reads "could not check" and a recorded 021 stays undecided.
 
@@ -251,6 +253,8 @@ Every registered check (`pkg/health/checks.go:27-30`), in run order.
 | computed views | 012 | could not check | — | persistence and `Mature` |
 | status progress | 018 | could not check | — | — |
 
+The 021 branches carry the labels `controller` and `proxy` in the branch outcomes and in the comparison key. Each 021 finding is tagged with its producing branch, so a proxy 021 can never withdraw or join the controller assessment.
+
 ### 7.3 Promotion requirements (kept from the r2 and r3 reviews)
 Each promotion is an additive minor with its own design note and Codex review. It starts only after kgwbundle carries the §11 fields it needs.
 
@@ -278,8 +282,8 @@ Finding IDs rank siblings and can move when a sibling clears (`pkg/health/identi
 
 | Code · branch | Subject | Meaning key | Reason token | Legacy report (no comparison data) |
 |---|---|---|---|---|
-| 005 | the controller Deployment | — | `scaled-to-zero` or `not-ready` | match on install, code and resource; equality per §8.3 |
-| 021 · controller | the controller Deployment | — | fixed | match on install, code and resource; equality per §8.3 |
+| 005 · `not-ready` | the controller Deployment | — | `scaled-to-zero` or `not-ready` | match on install, code and resource; equality per §8.3 |
+| 021 · `controller` | the controller Deployment | — | `progress-deadline-exceeded` | match on install, code and resource, for a resource that is a Deployment; equality per §8.3 |
 
 Every other code has no comparison data in this release; a recorded entry for it is undecided offline.
 
