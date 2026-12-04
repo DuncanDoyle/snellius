@@ -227,17 +227,19 @@ func TestSameVersionOtherContentConflicts(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// With the selector label only on the list copy, the kept qualifying read detects no install.
-		if len(r.Installs) == 0 && !c.decides {
+		// Each row's result shape: the label-only row detects no install, because the kept
+		// qualifying read lacks the selector label; every other row has exactly one.
+		if want := map[bool]int{true: 0, false: 1}[c.name == "labels: only the list copy matches the selector"]; len(r.Installs) != want {
+			t.Errorf("%s: installs %+v; want %d", c.name, r.Installs, want)
+			continue
+		}
+		if len(r.Installs) == 0 {
 			for _, d := range Compare(recs, r) {
 				if d.Class != UndecidedOffline {
 					t.Errorf("%s: recorded %s: %s; want undecided", c.name, d.Recorded.Code, d.Class)
 				}
 			}
 			continue
-		}
-		if len(r.Installs) != 1 {
-			t.Fatalf("%s: installs %+v; want one", c.name, r.Installs)
 		}
 		st := branchState(r, "stuck rollouts", comparekey.BranchRolloutController)
 		if decided(r) != c.decides || (st == branchDecided) != c.decides {
