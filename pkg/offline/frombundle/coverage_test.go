@@ -618,11 +618,46 @@ func TestReviewR1Coverage(t *testing.T) {
 			t.Errorf("HTTPRoute observed %d; want not observed, with a note", c.observed(routeRef))
 		}
 	})
+	// Scope comes from the member's own row: v1beta1 is made cluster-scoped while the member stays v1.
+	v1beta1Cluster := replace(`("version": "v1beta1",\n\s+"resource": "httproutes",\n\s+"kind": "HTTPRoute",\n\s+)"namespaced": true`, `${1}"namespaced": false`)
 	t.Run("a namespaced kind under _cluster", func(t *testing.T) {
 		const moved = routeList + "/_cluster/example.yaml"
-		c := read(t, renamed(t, rebuild(t, clean, map[string]func(string) string{example: replace(`(?m)^  namespace: default\n`, "")}), example, moved))
+		edits := map[string]func(string) string{example: replace(`(?m)^  namespace: default\n`, ""), kgwbundle.ServedPath: v1beta1Cluster}
+		c := read(t, renamed(t, rebuild(t, clean, edits), example, moved))
 		if c.observed(objects.Ref{Group: routeRef.Group, Kind: "HTTPRoute", Name: "example"}) != 0 || !c.noted(moved, "scope does not match") {
 			t.Error("a cluster-scoped HTTPRoute observed, or no note")
+		}
+	})
+	t.Run("scope from the member's own version", func(t *testing.T) {
+		c := read(t, rebuild(t, clean, map[string]func(string) string{kgwbundle.ServedPath: v1beta1Cluster}))
+		if c.observed(routeRef) != 1 {
+			t.Error("a v1 HTTPRoute dropped for the v1beta1 row's scope")
+		}
+	})
+	v1Row := `(\{\n\s+"group": "gateway.networking.k8s.io",\n\s+"version": "v1",\n\s+"resource": "httproutes",\n\s+"kind": "HTTPRoute",\n\s+"namespaced": true\n\s+\},)`
+	clusterRow := `{"group": "gateway.networking.k8s.io", "version": "v1", "resource": "httproutes", "kind": "HTTPRoute", "namespaced": false},`
+	for name, edit := range map[string]func(string) string{
+		"disagreeing rows, cluster row last":  replace(v1Row, "${1}\n"+clusterRow),
+		"disagreeing rows, cluster row first": replace(v1Row, clusterRow+"\n${1}"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := read(t, rebuild(t, clean, map[string]func(string) string{kgwbundle.ServedPath: edit}))
+			if c.observed(routeRef) != 0 || !c.noted(example, "scope is unknown") {
+				t.Errorf("HTTPRoute observed %d; want none, with a note", c.observed(routeRef))
+			}
+		})
+	}
+	t.Run("bounded capture without usable discovery", func(t *testing.T) {
+		c := read(t, rebuild(t, fixture(t, "writer/outside-bound.tar.gz"), map[string]func(string) string{kgwbundle.ServedPath: func(string) string { return "{}\n" }}))
+		for _, l := range c.in.Lists {
+			if (l.ID == gatewayList || l.ID == routeList) && l.Namespace == "" {
+				t.Errorf("%s: a cluster-wide list for a bounded read", l.ID)
+			}
+		}
+		for _, id := range []string{gatewayList + "/default", gatewayList + "/kgateway-system", routeList + "/default"} {
+			if l, ok := c.listOf(id); !ok || l.Namespace == "" {
+				t.Errorf("%s: %+v; want its namespace's list", id, l)
+			}
 		}
 	})
 	t.Run("clipped CRD annotations", func(t *testing.T) {

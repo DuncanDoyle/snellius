@@ -70,7 +70,7 @@ func Input(b *kgwbundle.Bundle) (offline.Input, error) {
 	for _, e := range m.Excluded {
 		in.Excluded = append(in.Excluded, offline.Exclusion{Kind: groupKind(e.Kind), Reason: e.Reason, Count: e.Count})
 	}
-	var scopes map[schema.GroupVersionKind]bool
+	var scopes map[schema.GroupVersionKind]int
 	in.Discovery, scopes = discovery(b, &in)
 	nsFiles := map[string]bool{}
 	seen := map[string]bool{}
@@ -145,8 +145,8 @@ func wholeManifest(b *kgwbundle.Bundle) (bool, string) {
 // discovery reads served.json (design §5.5). A failure names its group version
 // unknown; an unattributed failure, an unusable file or format 0 leaves every
 // group version unknown. Otherwise discovery is complete: a group version it omits is absent.
-// It also returns whether each served kind is namespaced, per group version and kind.
-func discovery(b *kgwbundle.Bundle, in *offline.Input) (offline.Discovery, map[schema.GroupVersionKind]bool) {
+// It also returns each served kind's scope, per group version and kind; rows that disagree make it unknown.
+func discovery(b *kgwbundle.Bundle, in *offline.Input) (offline.Discovery, map[schema.GroupVersionKind]int) {
 	if len(b.Missing()) > 0 {
 		return offline.Discovery{}, nil
 	}
@@ -156,13 +156,20 @@ func discovery(b *kgwbundle.Bundle, in *offline.Input) (offline.Discovery, map[s
 		return offline.Discovery{}, nil
 	}
 	gvs := map[string]offline.GroupVersion{}
-	scopes := map[schema.GroupVersionKind]bool{}
+	scopes := map[schema.GroupVersionKind]int{}
 	for _, r := range s.Resources {
 		key := schema.GroupVersion{Group: r.Group, Version: r.Version}.String()
 		gv := gvs[key]
 		gv.State, gv.Resources = offline.GroupVersionServed, append(gv.Resources, offline.Resource{Name: r.Resource, Kind: r.Kind})
 		gvs[key] = gv
-		scopes[schema.GroupVersionKind{Group: r.Group, Version: r.Version, Kind: r.Kind}] = r.Namespaced
+		gvk, sc := schema.GroupVersionKind{Group: r.Group, Version: r.Version, Kind: r.Kind}, scopeCluster
+		if r.Namespaced {
+			sc = scopeNamespaced
+		}
+		if prev, seen := scopes[gvk]; seen && prev != sc {
+			sc = scopeUnknown // contradicting rows prove no scope, in either order
+		}
+		scopes[gvk] = sc
 	}
 	for _, f := range s.Failures {
 		key := schema.GroupVersion{Group: f.Group, Version: f.Version}.String()
@@ -279,7 +286,7 @@ func namespaceLists(in *offline.Input, scope kgwbundle.Scope, present map[string
 // resourceLists adds each resource member that holds the object its path names,
 // at a group version and scope discovery served. Resource kinds are never
 // complete in this release (D-158): each listing domain gets a not collected list.
-func resourceLists(b *kgwbundle.Bundle, in *offline.Input, scopes map[schema.GroupVersionKind]bool) {
+func resourceLists(b *kgwbundle.Bundle, in *offline.Input, scopes map[schema.GroupVersionKind]int) {
 	paths := map[string][]string{}
 	var order []string
 	for _, it := range b.Manifest().Items {
@@ -317,7 +324,8 @@ func resourceLists(b *kgwbundle.Bundle, in *offline.Input, scopes map[schema.Gro
 				in.Lists = append(in.Lists, offline.List{ID: id, Kind: gk, Namespace: ns, State: offline.NotCollected, Reason: notThisRelease})
 			}
 		}
-		if requested != nil && kindScope(scopes, gk) == scopeNamespaced {
+		// Only a kind discovery proves cluster-scoped skips the per-namespace lists.
+		if requested != nil && kindScope(scopes, gk) != scopeCluster {
 			for _, ns := range requested {
 				add(dir+"/"+ns, ns)
 			}
@@ -354,14 +362,13 @@ const (
 )
 
 // kindScope is gk's scope across every serving row, unknown when none or they disagree.
-func kindScope(scopes map[schema.GroupVersionKind]bool, gk objects.GroupKind) int {
+func kindScope(scopes map[schema.GroupVersionKind]int, gk objects.GroupKind) int {
 	st := scopeUnknown
-	for gvk, namespaced := range scopes {
+	for gvk, s := range scopes {
 		if gvk.Group != gk.Group || gvk.Kind != gk.Kind {
 			continue
 		}
-		s := map[bool]int{true: scopeNamespaced, false: scopeCluster}[namespaced]
-		if st != scopeUnknown && st != s {
+		if s == scopeUnknown || st != scopeUnknown && st != s {
 			return scopeUnknown
 		}
 		st = s
@@ -371,13 +378,15 @@ func kindScope(scopes map[schema.GroupVersionKind]bool, gk objects.GroupKind) in
 
 // servedAt says why u is no evidence under usable discovery, "" when it is:
 // its own group version must serve its kind, at the scope its path claims.
-func servedAt(d offline.Discovery, scopes map[schema.GroupVersionKind]bool, u *unstructured.Unstructured, cluster bool) string {
+func servedAt(d offline.Discovery, scopes map[schema.GroupVersionKind]int, u *unstructured.Unstructured, cluster bool) string {
 	gv := d.GroupVersions[u.GetAPIVersion()]
-	namespaced, ok := scopes[u.GroupVersionKind()]
+	sc, ok := scopes[u.GroupVersionKind()]
 	switch {
 	case gv.State != offline.GroupVersionServed || !ok:
 		return "its version is not served by recorded discovery"
-	case namespaced == cluster:
+	case sc == scopeUnknown:
+		return "its scope is unknown: discovery rows disagree"
+	case (sc == scopeCluster) != cluster:
 		return "its scope does not match recorded discovery"
 	}
 	return ""
