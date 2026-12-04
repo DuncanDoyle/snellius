@@ -26,8 +26,8 @@ var workloadKinds = map[string]objects.GroupKind{
 	"endpointslices.yaml": {Group: "discovery.k8s.io", Kind: "EndpointSlice"},
 }
 
-// notEvaluated is the reason of an input this release does not read.
-const notEvaluated = "not evaluated in this release"
+// notEvaluated is the reason of an input frombundle does not read yet.
+const notEvaluated = "not evaluated yet"
 
 // Input converts b under the coverage rules of design §5. It never refuses a
 // readable bundle: every gap becomes not complete, with its reason in Notes.
@@ -42,6 +42,9 @@ func Input(b *kgwbundle.Bundle) (offline.Input, error) {
 		UnreliableMessages: map[objects.Ref]bool{}}
 	for _, i := range m.Scope.Installs {
 		in.Installs = append(in.Installs, offline.InstallScope{Namespace: i.Namespace, Deployment: i.Deployment, Chosen: i.Chosen})
+	}
+	if n := m.Scope.InstallsOmitted; n > 0 {
+		in.Notes = append(in.Notes, offline.CoverageNote{Input: "installs", Reason: fmt.Sprintf("%d installs left out of the manifest; other installs may exist", n)})
 	}
 	for _, e := range m.Excluded {
 		in.Excluded = append(in.Excluded, offline.Exclusion{Kind: groupKind(e.Kind), Reason: e.Reason, Count: e.Count})
@@ -58,11 +61,12 @@ func Input(b *kgwbundle.Bundle) (offline.Input, error) {
 		case len(parts) == 3 && parts[0] == "workloads":
 			workloads(b, &in, it.Path, parts[1], parts[2], m.Scope)
 		case len(parts) == 3 && parts[0] == "install" && path.Ext(parts[2]) == ".yaml":
-			objs, reason := decode(b, it.Path)
+			u, reason := installRead(b, it.Path, parts[1], strings.TrimSuffix(parts[2], ".yaml"))
 			if reason != "" {
 				in.Notes = append(in.Notes, offline.CoverageNote{Input: it.Path, Reason: reason})
+				continue
 			}
-			in.Observations = append(in.Observations, observations(b, &in, it.Path, "", objs)...)
+			in.Observations = append(in.Observations, observations(b, &in, it.Path, "", []*unstructured.Unstructured{u})...)
 		case !skipped[parts[0]]:
 			skipped[parts[0]] = true
 			in.Notes = append(in.Notes, offline.CoverageNote{Input: parts[0] + "/", Reason: notEvaluated})
@@ -111,6 +115,33 @@ func workloads(b *kgwbundle.Bundle, in *offline.Input, p, ns, file string, scope
 	in.Observations = append(in.Observations, observations(b, in, p, l.ID, objs)...)
 }
 
+// installKinds are the kinds an install/ member holds: the controller
+// Deployment in its namespace, the GatewayClass under _cluster.
+var installKinds = map[bool]objects.GroupKind{false: {Group: "apps", Kind: "Deployment"}, true: {Group: "gateway.networking.k8s.io", Kind: "GatewayClass"}}
+
+// installRead decodes the install/ member at p as one object whose kind,
+// namespace and name match its path; the reason is why not, "" when it does.
+func installRead(b *kgwbundle.Bundle, p, dir, name string) (*unstructured.Unstructured, string) {
+	o, reason := decodeObject(b, p)
+	if reason != "" {
+		return nil, reason
+	}
+	u, ok := o.(*unstructured.Unstructured)
+	if !ok {
+		return nil, "not one object"
+	}
+	cluster := dir == "_cluster"
+	ns := dir
+	if cluster {
+		ns = ""
+	}
+	r, gk := objects.RefOf(u), installKinds[cluster]
+	if r.Group != gk.Group || r.Kind != gk.Kind || r.Namespace != ns || r.Name != name {
+		return nil, "object does not match its path"
+	}
+	return u, ""
+}
+
 // checkItems returns why a list's items fail the workload item checks, or "".
 func checkItems(objs []*unstructured.Unstructured, gk objects.GroupKind, ns string) string {
 	names, uids := map[string]bool{}, map[string]bool{}
@@ -131,16 +162,19 @@ func checkItems(objs []*unstructured.Unstructured, gk objects.GroupKind, ns stri
 	return ""
 }
 
-// stateOf maps the record status of an unusable item to a list state (design §5.3).
+// stateOf maps the record statuses of an unusable item to a list state (design
+// §5.3): denied first, then failed, timeout or dropped; anything else is not collected.
 func stateOf(b *kgwbundle.Bundle, p string) offline.ListState {
-	ev, _ := kgwbundle.ItemEvidence(b, p)
-	switch ev.Record.Status {
-	case kgwbundle.ItemDenied:
-		return offline.Denied
-	case kgwbundle.ItemFailed, kgwbundle.ItemTimeout, kgwbundle.ItemDropped:
-		return offline.Failed
+	st := offline.NotCollected
+	for _, r := range b.Records(p) {
+		switch r.Status {
+		case kgwbundle.ItemDenied:
+			return offline.Denied
+		case kgwbundle.ItemFailed, kgwbundle.ItemTimeout, kgwbundle.ItemDropped:
+			st = offline.Failed
+		}
 	}
-	return offline.NotCollected
+	return st
 }
 
 // observations wraps objs read from p, in list (or "" for an independent read).
@@ -169,9 +203,17 @@ func decode(b *kgwbundle.Bundle, p string) ([]*unstructured.Unstructured, string
 	return []*unstructured.Unstructured{o.(*unstructured.Unstructured)}, ""
 }
 
-// decodeList reads the item at p, which must decode as a List.
+// decodeList reads the item at p, which must be a "kind: List" envelope with an items array.
 func decodeList(b *kgwbundle.Bundle, p string) ([]*unstructured.Unstructured, string) {
-	o, reason := decodeObject(b, p)
+	raw, reason := decodeRaw(b, p)
+	if reason != "" {
+		return nil, reason
+	}
+	m, _ := raw.(map[string]any)
+	if _, isArray := m["items"].([]any); m["kind"] != "List" || !isArray {
+		return nil, "not a List"
+	}
+	o, reason := toObject(raw)
 	if reason != "" {
 		return nil, reason
 	}
@@ -184,11 +226,25 @@ func decodeList(b *kgwbundle.Bundle, p string) ([]*unstructured.Unstructured, st
 
 // decodeObject decodes the usable object item at p under the shared payload limits.
 func decodeObject(b *kgwbundle.Bundle, p string) (runtime.Object, string) {
+	raw, reason := decodeRaw(b, p)
+	if reason != "" {
+		return nil, reason
+	}
+	return toObject(raw)
+}
+
+// decodeRaw decodes the usable object item at p into plain values.
+func decodeRaw(b *kgwbundle.Bundle, p string) (any, string) {
 	var raw any
 	ev, reason := kgwbundle.DecodeEvidence(b, p, kgwbundle.ContentObject, &raw)
 	if !ev.Usable {
 		return nil, cmpReason(string(reason), "not usable")
 	}
+	return raw, ""
+}
+
+// toObject turns plain values into an Unstructured or UnstructuredList.
+func toObject(raw any) (runtime.Object, string) {
 	js, err := json.Marshal(raw)
 	if err != nil {
 		return nil, "not an object"

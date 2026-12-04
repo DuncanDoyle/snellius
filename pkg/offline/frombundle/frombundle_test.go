@@ -51,7 +51,7 @@ func fixture(t *testing.T, name string) []byte {
 
 // rebuild returns archive with each member whose bundle path edits names
 // rewritten, and the manifest's recorded sizes updated to match.
-func rebuild(t *testing.T, archive []byte, edits map[string]func(string) string) []byte {
+func rebuild(t *testing.T, archive []byte, edits map[string]func(string) string, manifest ...func(map[string]any)) []byte {
 	t.Helper()
 	zr, err := gzip.NewReader(bytes.NewReader(archive))
 	if err != nil {
@@ -92,6 +92,9 @@ func rebuild(t *testing.T, archive []byte, edits map[string]func(string) string)
 			var env map[string]any
 			if err := json.Unmarshal(m.data, &env); err != nil {
 				t.Fatal(err)
+			}
+			for _, edit := range manifest {
+				edit(env["item"].(map[string]any))
 			}
 			for _, it := range env["item"].(map[string]any)["items"].([]any) {
 				if n, ok := sizes[it.(map[string]any)["path"].(string)]; ok {
@@ -292,5 +295,76 @@ func TestImportBoundary(t *testing.T) {
 				t.Errorf("%s imports %s", pkg, imp)
 			}
 		}
+	}
+}
+
+// indentAsList wraps a one-object YAML member in a List envelope.
+func indentAsList(s string) string {
+	return "apiVersion: v1\nkind: List\nitems:\n- " + strings.ReplaceAll(strings.TrimSuffix(s, "\n"), "\n", "\n  ") + "\n"
+}
+
+// Malformed members never qualify the controller Deployment: a workload file
+// whose envelope is not a List, and an install/ member that is not the object
+// its path names, each with the other qualifying read absent (review #2).
+func TestMalformedMembersDoNotQualify(t *testing.T) {
+	for name, edits := range map[string]map[string]func(string) string{
+		"workload envelope not a List": {
+			workloadCopy: replace(`(?m)^kind: List$`, "kind: ConfigMap"),
+			installCopy: func(s string) string { // another object, so only the workload list could qualify
+				return replace(`uid: 16b25fc6`, "uid: 26b25fc6")(replace(`(?m)^kind: Deployment$`, "kind: ConfigMap")(s))
+			},
+		},
+		"install member is a List": {
+			workloadCopy: replace(`(\n\s+)namespace: kgateway-system\n`, "${1}namespace: other\n"),
+			installCopy:  indentAsList,
+		},
+	} {
+		r, err := offline.Run(context.Background(), input(t, rebuild(t, fixture(t, "writer/clean.tar.gz"), edits)), offline.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A rejected member may leave no install at all; none may decide.
+		for _, ir := range r.Installs {
+			if got := outcome(ir, "controller pods"); slices.Contains(got, decidedState) {
+				t.Errorf("%s: %s 005 %v; want could not check", name, ir.Install, got)
+			}
+		}
+		if got := classes(offline.Compare([]offline.Recorded{recorded005(true)}, r)); !slices.Equal(got, []offline.DiffClass{offline.UndecidedOffline}) {
+			t.Errorf("%s: recorded 005 %v; want undecided offline", name, got)
+		}
+	}
+}
+
+// A denied workload record reads Denied, with its reason in the result's coverage (review #6).
+func TestDeniedWorkloadRecord(t *testing.T) {
+	deny := func(item map[string]any) {
+		for _, it := range item["items"].([]any) {
+			if m := it.(map[string]any); m["path"] == workloadCopy {
+				m["status"], m["reason"] = "denied", "forbidden"
+			}
+		}
+	}
+	in := input(t, rebuild(t, fixture(t, "writer/clean.tar.gz"), nil, deny))
+	i := slices.IndexFunc(in.Lists, func(l offline.List) bool { return l.ID == workloadCopy })
+	if i < 0 || in.Lists[i].State != offline.Denied {
+		t.Fatalf("lists %+v; want %s denied", in.Lists, workloadCopy)
+	}
+	r, _ := runOn(t, in)
+	if !slices.ContainsFunc(r.Coverage, func(n offline.CoverageNote) bool {
+		return n.Input == workloadCopy && strings.HasPrefix(n.Reason, "denied")
+	}) {
+		t.Errorf("coverage %+v; want the denied list", r.Coverage)
+	}
+}
+
+// Installs left out of the manifest do not block the listed ones; the result says others may exist (design §6.2).
+func TestInstallsOmittedStillDecides(t *testing.T) {
+	omit := func(item map[string]any) { item["scope"].(map[string]any)["installsOmitted"] = 2 }
+	r, ir := runOn(t, input(t, rebuild(t, fixture(t, "writer/clean.tar.gz"), nil, omit)))
+	if got := outcome(ir, "controller pods"); !slices.Equal(got, []string{decidedState}) {
+		t.Errorf("005 %v; want decided", got)
+	}
+	if !slices.ContainsFunc(r.Coverage, func(n offline.CoverageNote) bool { return n.Input == "installs" }) {
+		t.Errorf("coverage %+v; want a note that other installs may exist", r.Coverage)
 	}
 }
