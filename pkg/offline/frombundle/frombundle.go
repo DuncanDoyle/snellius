@@ -3,6 +3,7 @@
 package frombundle
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	utiljson "k8s.io/apimachinery/pkg/util/json"
 
 	"github.com/DuncanDoyle/snellius/pkg/cache"
 	"github.com/DuncanDoyle/snellius/pkg/objects"
@@ -598,11 +600,20 @@ func decodeRaw(b *kgwbundle.Bundle, p string) (any, string) {
 	return raw, ""
 }
 
-// toObject turns plain values into an Unstructured or UnstructuredList.
+// toObject turns plain values into an Unstructured or UnstructuredList. The values
+// must read back from JSON as themselves (design §10), checked here at the first
+// read-back, before an integer conversion can hide a value such as -0.
 func toObject(raw any) (runtime.Object, string) {
 	js, err := json.Marshal(raw)
 	if err != nil {
 		return nil, "not an object"
+	}
+	var back any
+	if err := utiljson.Unmarshal(js, &back); err != nil {
+		return nil, "not an object"
+	}
+	if again, err := json.Marshal(back); err != nil || !bytes.Equal(again, js) {
+		return nil, "a value does not read back as itself"
 	}
 	o, err := runtime.Decode(unstructured.UnstructuredJSONScheme, js)
 	if err != nil {

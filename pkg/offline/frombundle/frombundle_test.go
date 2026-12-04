@@ -266,23 +266,42 @@ func recorded021(exact bool) offline.Recorded {
 	return r
 }
 
-// A workload list that does not re-encode (`.nan`) still blocks its items' UIDs, so the
-// intact install/ copy cannot decide alone (step 5 re-review r7 P1 b).
-func TestUnencodableWorkloadListBlocksItsUIDs(t *testing.T) {
-	nan := map[string]func(string) string{workloadCopy: replace(`(\n(\s+)replicas: 1\n)`, "${1}${2}x: .nan\n")}
-	in := input(t, rebuild(t, fixture(t, "writer/clean.tar.gz"), nan))
-	if i := slices.IndexFunc(in.Lists, func(l offline.List) bool { return l.ID == workloadCopy }); i < 0 || in.Lists[i].State == offline.Complete {
-		t.Fatalf("workload list %+v; want not complete", in.Lists)
-	}
-	r, ir := runOn(t, in)
-	for _, check := range []string{"controller pods", "stuck rollouts"} {
-		if got := outcome(ir, check); slices.Contains(got, decidedState) {
-			t.Errorf("%s: %v; want could not check", check, got)
+// Members that are not usable evidence still block their UIDs, so no copy decides alone:
+// a list that does not re-encode, a value that does not read back as itself at the
+// first decode, and a value the typed form would narrow (step 5 re-review r7, Q8 review).
+func TestUnusableEvidenceBlocks(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		edits   map[string]func(string) string
+		install bool // whether an install is still detected
+	}{
+		{".nan in the workload copy", map[string]func(string) string{workloadCopy: replace(`(\n(\s+)replicas: 1\n)`, "${1}${2}x: .nan\n")}, true},
+		{"-0.0 in the workload copy, 0 in the install copy", map[string]func(string) string{
+			workloadCopy: replace(`(\n(\s+)readyReplicas: 1\n)`, "${1}${2}unavailableReplicas: -0.0\n"),
+			installCopy:  replace(`(\n(\s+)readyReplicas: 1\n)`, "${1}${2}unavailableReplicas: 0\n"),
+		}, true},
+		{"spec.replicas 4294967297 in both copies", both(replace(`(\n\s+)replicas: 1\n`, "${1}replicas: 4294967297\n")), false},
+		{"readyReplicas 4294967296 in both copies", both(replace(`(\n\s+)readyReplicas: 1\n`, "${1}readyReplicas: 4294967296\n")), false},
+	} {
+		in := input(t, rebuild(t, fixture(t, "writer/clean.tar.gz"), c.edits))
+		r, err := offline.Run(context.Background(), in, offline.Options{})
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	recs := []offline.Recorded{recorded005(true), recorded021(true)}
-	if got := classes(offline.Compare(recs, r)); !slices.Equal(got, []offline.DiffClass{offline.UndecidedOffline, offline.UndecidedOffline}) {
-		t.Errorf("recorded 005 and 021 %v; want undecided offline", got)
+		if got := len(r.Installs) == 1; got != c.install || len(r.Installs) > 1 {
+			t.Errorf("%s: installs %+v; want detected %v", c.name, r.Installs, c.install)
+		}
+		for _, ir := range r.Installs {
+			for _, check := range []string{"controller pods", "stuck rollouts"} {
+				if got := outcome(ir, check); slices.Contains(got, decidedState) {
+					t.Errorf("%s: %s %v; want could not check", c.name, check, got)
+				}
+			}
+		}
+		recs := []offline.Recorded{recorded005(true), recorded021(true)}
+		if got := classes(offline.Compare(recs, r)); !slices.Equal(got, []offline.DiffClass{offline.UndecidedOffline, offline.UndecidedOffline}) {
+			t.Errorf("%s: recorded 005 and 021 %v; want undecided offline", c.name, got)
+		}
 	}
 }
 

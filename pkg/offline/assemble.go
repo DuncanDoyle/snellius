@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -207,7 +208,82 @@ func normalized(u *unstructured.Unstructured) *unstructured.Unstructured {
 	if again, err := json.Marshal(m); err != nil || !bytes.Equal(again, b) {
 		return nil
 	}
-	return &unstructured.Unstructured{Object: m}
+	n := &unstructured.Unstructured{Object: m}
+	if !typedIdentity(n) {
+		return nil
+	}
+	return n
+}
+
+// typedFor is a new typed object for the kinds assembly converts; nil for any other kind.
+func typedFor(gk objects.GroupKind) any {
+	switch gk {
+	case deploymentKind:
+		return &appsv1.Deployment{}
+	case podKind:
+		return &corev1.Pod{}
+	case namespaceKind:
+		return &corev1.Namespace{}
+	case cache.ServicesKind:
+		return &corev1.Service{}
+	case cache.EndpointSlicesKind:
+		return &discoveryv1.EndpointSlice{}
+	}
+	return nil
+}
+
+// typedIdentity reports whether u, of a kind assembly converts, survives raw → typed
+// → raw: every value it holds reads back unchanged. This rejects what the typed form
+// would change or drop, such as an int32 field holding 4294967297, or an unknown field.
+func typedIdentity(u *unstructured.Unstructured) bool {
+	r := objects.RefOf(u)
+	t := typedFor(objects.GroupKind{Group: r.Group, Kind: r.Kind})
+	if t == nil {
+		return true
+	}
+	if runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, t) != nil {
+		return false
+	}
+	back, err := runtime.DefaultUnstructuredConverter.ToUnstructured(t)
+	return err == nil && within(u.Object, back)
+}
+
+// within reports whether every value of x is in y unchanged. null, [], {}, 0, false and
+// "" count as absent, because the typed form omits them; y may add fields, such as defaults.
+func within(x, y any) bool {
+	switch xv := x.(type) {
+	case nil:
+		return true
+	case int64, float64, bool, string:
+		if y == nil && reflect.ValueOf(xv).IsZero() {
+			return true
+		}
+	case map[string]any:
+		yv, _ := y.(map[string]any)
+		for k, v := range xv {
+			if !within(v, yv[k]) {
+				return false
+			}
+		}
+		return true
+	case []any:
+		yv, _ := y.([]any)
+		if len(xv) == 0 {
+			return true
+		}
+		if len(xv) != len(yv) {
+			return false
+		}
+		for i := range xv {
+			if !within(xv[i], yv[i]) {
+				return false
+			}
+		}
+		return true
+	}
+	bx, ex := json.Marshal(x)
+	by, ey := json.Marshal(y)
+	return ex == nil && ey == nil && bytes.Equal(bx, by)
 }
 
 // rawUID is u's metadata.uid when it is a string, read without trusting the rest of u.

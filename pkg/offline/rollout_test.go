@@ -291,9 +291,9 @@ func TestDroppedObservationUIDConflicts(t *testing.T) {
 	}
 }
 
-// A Deployment copy that does not convert to a Deployment conflicts its object, even
-// when every copy is the same: snapshot conversion of the kept copy catches it.
-func TestInvalidDeploymentCopyConflicts(t *testing.T) {
+// A Deployment copy that does not survive raw → typed → raw is unusable at normalization,
+// even when every copy is the same: it is not in the snapshot and not identified.
+func TestInvalidDeploymentCopyIsUnusable(t *testing.T) {
 	in := plain(t, controller(1, 1), true)
 	in.Observations[0].Object.Object["metadata"].(map[string]any)["managedFields"] = map[string]any{}
 	in.Observations = append(in.Observations, Observation{Object: in.Observations[0].Object.DeepCopy(), Source: "get"})
@@ -301,8 +301,31 @@ func TestInvalidDeploymentCopyConflicts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !asm.conflicted[ctrlRef] || len(asm.controllers) != 0 {
-		t.Errorf("conflicted %v, controllers %v; want conflicted and not identified", asm.conflicted, asm.controllers)
+	if len(asm.snap.Deployments) != 0 || len(asm.controllers) != 0 {
+		t.Errorf("deployments %v, controllers %v; want neither", asm.snap.Deployments, asm.controllers)
+	}
+}
+
+// A value the typed form would change makes the observation unusable: an int32 field
+// holding 4294967297 would read as 1 (Q8 review P1 3).
+func TestTypedNarrowingIsUnusable(t *testing.T) {
+	recs := []Recorded{
+		{Install: "kgw.kgateway", Code: health.CodeControllerNotReady, Key: key005(controller(1, 1)), Reason: comparekey.ReasonNotReady, Severity: health.SeverityError, Resource: &ctrlRef},
+		{Install: "kgw.kgateway", Code: health.CodeRolloutStuck, Key: key021(ctrlRef), Reason: comparekey.ReasonProgressDeadline, Severity: health.SeverityWarning, Resource: &ctrlRef},
+	}
+	in := plain(t, controller(1, 1), true)
+	in.Observations[0].Object.Object["spec"].(map[string]any)["replicas"] = int64(4294967297)
+	r, err := Run(t.Context(), in, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Installs) != 0 {
+		t.Errorf("installs %+v; want none: the only copy is unusable", r.Installs)
+	}
+	for _, d := range Compare(recs, r) {
+		if d.Class != UndecidedOffline {
+			t.Errorf("recorded %s: %s; want undecided", d.Recorded.Code, d.Class)
+		}
 	}
 }
 
