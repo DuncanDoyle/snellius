@@ -189,7 +189,9 @@ func normalize(in Input) Input {
 	return in
 }
 
-// normalized is u read back from its JSON encoding; nil when u does not round-trip.
+// normalized is u read back from its JSON encoding; nil when u does not round-trip
+// or is not a fixed point: the read-back must encode to the same bytes. A number such
+// as 1000000000000000100.0 or -0 reads back as another value, so it makes u unusable.
 func normalized(u *unstructured.Unstructured) *unstructured.Unstructured {
 	if u == nil {
 		return nil
@@ -200,6 +202,9 @@ func normalized(u *unstructured.Unstructured) *unstructured.Unstructured {
 	}
 	var m map[string]any
 	if err := utiljson.Unmarshal(b, &m); err != nil || m == nil {
+		return nil
+	}
+	if again, err := json.Marshal(m); err != nil || !bytes.Equal(again, b) {
 		return nil
 	}
 	return &unstructured.Unstructured{Object: m}
@@ -215,12 +220,16 @@ func rawUID(u *unstructured.Unstructured) types.UID {
 	return types.UID(s)
 }
 
-// keep picks the copy assembly keeps: from a list complete for its domain,
-// else from any list, else the first read.
+// keep picks the copy assembly keeps: a qualifying one first (from a list complete
+// for its domain, else an independent read), else one from any list. So the
+// snapshot, the detector, the captured copy and the freshness guards read the qualifying copy.
 func keep(obs []observed) observed {
 	r := objects.RefOf(obs[0].Object)
 	gk := objects.GroupKind{Group: r.Group, Kind: r.Kind}
 	if i := slices.IndexFunc(obs, func(o observed) bool { return o.list.covers(gk, r.Namespace) }); i >= 0 {
+		return obs[i]
+	}
+	if i := slices.IndexFunc(obs, func(o observed) bool { return o.List == "" }); i >= 0 {
 		return obs[i]
 	}
 	if i := slices.IndexFunc(obs, func(o observed) bool { return o.List != "" }); i >= 0 {
@@ -229,19 +238,22 @@ func keep(obs []observed) observed {
 	return obs[0]
 }
 
-// identify marks each selected install's controller Deployment that has a
-// qualifying read and no conflict (design §6.2), keeping the captured copy the
-// health guard compares the install's Deployment against.
+// identify marks each selected install's controller Deployment whose kept copy
+// qualifies and has no conflict (design §6.2), recording that exact copy as the
+// captured one the health guard compares the install's Deployment against.
 func (a *assembly) identify(in Input, byRef map[objects.Ref][]observed) {
 	for _, s := range in.Installs {
 		r := objects.Ref{Group: deploymentKind.Group, Kind: deploymentKind.Kind, Namespace: s.Namespace, Name: s.Deployment}
 		obs := byRef[r]
-		qualifying := slices.ContainsFunc(obs, func(o observed) bool { return o.List == "" || o.list.covers(deploymentKind, r.Namespace) })
-		if len(obs) == 0 || !qualifying || a.conflicted[r] {
+		if len(obs) == 0 || a.conflicted[r] {
 			continue
 		}
+		k := keep(obs)
+		if k.List != "" && !k.list.covers(deploymentKind, r.Namespace) {
+			continue // no qualifying read: keep prefers one whenever it exists
+		}
 		var d appsv1.Deployment
-		if u := keep(obs).Object; u.GetUID() != "" && convert(u, &d) == nil {
+		if u := k.Object; u.GetUID() != "" && convert(u, &d) == nil {
 			a.controllers[d.UID] = install.NewCaptured(&d)
 		}
 	}

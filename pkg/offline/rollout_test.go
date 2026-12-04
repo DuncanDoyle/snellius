@@ -1,6 +1,7 @@
 package offline
 
 import (
+	"encoding/json"
 	"math"
 	"slices"
 	"testing"
@@ -179,14 +180,22 @@ func TestSameVersionOtherContentConflicts(t *testing.T) {
 			read["status"].(map[string]any)["conditions"] = []any{}
 			listed["status"].(map[string]any)["conditions"] = nil
 		}, false},
-		// Read back from JSON, as Kubernetes reads it, -0 is int64 0 in both copies: one object.
+		// -0 reads back as 0, so the list copy is not a fixed point: unusable, and its UID conflicts.
 		{"0 versus -0 in managedFields", func(*appsv1.Deployment) {}, func(read, listed map[string]any) {
 			entry := func(v float64) []any {
 				return []any{map[string]any{"manager": "w", "operation": "Update", "fieldsType": "FieldsV1", "fieldsV1": map[string]any{"f:x": v}}}
 			}
 			read["metadata"].(map[string]any)["managedFields"] = entry(0)
 			listed["metadata"].(map[string]any)["managedFields"] = entry(math.Copysign(0, -1))
-		}, true},
+		}, false},
+		// The Codex r7 case: a fractional json.Number reads back as another value, so the
+		// list copy is unusable; the qualifying read is stale. Could not check.
+		{"json.Number 1000000000000000100.0 versus stale int64", func(*appsv1.Deployment) {}, func(read, listed map[string]any) {
+			read["metadata"].(map[string]any)["generation"] = int64(1000000000000000128)
+			listed["metadata"].(map[string]any)["generation"] = int64(1000000000000000128)
+			read["status"].(map[string]any)["observedGeneration"] = int64(1000000000000000100)
+			listed["status"].(map[string]any)["observedGeneration"] = json.Number("1000000000000000100.0")
+		}, false},
 		// A nil map and nil both read back as null: one object, decided on the shared evidence.
 		{"map(nil) versus nil conditions", func(*appsv1.Deployment) {}, func(read, listed map[string]any) {
 			read["status"].(map[string]any)["conditions"] = map[string]any(nil)
@@ -213,7 +222,22 @@ func TestSameVersionOtherContentConflicts(t *testing.T) {
 			c.raw(in.Observations[0].Object.Object, in.Observations[1].Object.Object)
 		}
 		in.Lists = []List{{ID: "deps", Kind: deploymentKind, Namespace: read.Namespace, State: Filtered}}
-		r := run(t, in)
+		r, err := Run(t.Context(), in, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// With the selector label only on the list copy, the kept qualifying read detects no install.
+		if len(r.Installs) == 0 && !c.decides {
+			for _, d := range Compare(recs, r) {
+				if d.Class != UndecidedOffline {
+					t.Errorf("%s: recorded %s: %s; want undecided", c.name, d.Recorded.Code, d.Class)
+				}
+			}
+			continue
+		}
+		if len(r.Installs) != 1 {
+			t.Fatalf("%s: installs %+v; want one", c.name, r.Installs)
+		}
 		st := branchState(r, "stuck rollouts", comparekey.BranchRolloutController)
 		if decided(r) != c.decides || (st == branchDecided) != c.decides {
 			t.Errorf("%s: 005 decided %v, 021 %q; want decided %v", c.name, decided(r), st, c.decides)
