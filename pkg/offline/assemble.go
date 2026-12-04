@@ -48,6 +48,8 @@ type assembly struct {
 	notes      []CoverageNote
 	// lists are the input lists, by ID, with what assembly left of their completeness.
 	lists map[string]*listState
+	// kept is the one copy of each object that every later step reads (design §5.4).
+	kept map[objects.Ref]observed
 }
 
 // observed is one observation with its list, nil for an independent read or an unknown list ID.
@@ -102,7 +104,6 @@ func assemble(in Input, served []kinds.Served, unknown map[objects.GroupKind]boo
 		byRef[r] = append(byRef[r], observed{Observation: o, list: lists[o.List]})
 	}
 	a.close(lists, byRef)
-	kept := make([]*unstructured.Unstructured, 0, len(order))
 	claims := map[types.UID][]objects.Ref{}
 	for _, r := range order {
 		obs := byRef[r]
@@ -116,7 +117,6 @@ func assemble(in Input, served []kinds.Served, unknown map[objects.GroupKind]boo
 				claims[uid] = append(claims[uid], r)
 			}
 		}
-		kept = append(kept, keep(obs).Object)
 	}
 	// One UID claimed by two objects, or also by an unusable observation, conflicts
 	// every claimant, before any selector drops one (review #1, step 5 re-review r5).
@@ -135,12 +135,20 @@ func assemble(in Input, served []kinds.Served, unknown map[objects.GroupKind]boo
 			}
 		}
 	}
+	// The kept copy is chosen once, after every list is invalidated; the snapshot, the
+	// detector, the captured copy and the guards all read this one observation.
+	a.kept = make(map[objects.Ref]observed, len(order))
+	kept := make([]*unstructured.Unstructured, 0, len(order))
+	for _, r := range order {
+		a.kept[r] = keep(byRef[r])
+		kept = append(kept, a.kept[r].Object)
+	}
 	snap, err := a.snapshot(in, kept, byRef, served, unknown, lists, podSel, depSel, proxySel)
 	if err != nil {
 		return nil, err
 	}
 	a.snap = snap
-	a.identify(in, byRef)
+	a.identify(in)
 	return a, nil
 }
 
@@ -317,14 +325,13 @@ func keep(obs []observed) observed {
 // identify marks each selected install's controller Deployment whose kept copy
 // qualifies and has no conflict (design §6.2), recording that exact copy as the
 // captured one the health guard compares the install's Deployment against.
-func (a *assembly) identify(in Input, byRef map[objects.Ref][]observed) {
+func (a *assembly) identify(in Input) {
 	for _, s := range in.Installs {
 		r := objects.Ref{Group: deploymentKind.Group, Kind: deploymentKind.Kind, Namespace: s.Namespace, Name: s.Deployment}
-		obs := byRef[r]
-		if len(obs) == 0 || a.conflicted[r] {
+		k, ok := a.kept[r]
+		if !ok || a.conflicted[r] {
 			continue
 		}
-		k := keep(obs)
 		if k.List != "" && !k.list.covers(deploymentKind, r.Namespace) {
 			continue // no qualifying read: keep prefers one whenever it exists
 		}

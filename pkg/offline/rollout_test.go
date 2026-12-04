@@ -11,6 +11,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/DuncanDoyle/snellius/internal/comparekey"
+	"github.com/DuncanDoyle/snellius/internal/testutil"
 	"github.com/DuncanDoyle/snellius/pkg/cache"
 	"github.com/DuncanDoyle/snellius/pkg/extension"
 	"github.com/DuncanDoyle/snellius/pkg/health"
@@ -371,5 +372,28 @@ func TestCompare021(t *testing.T) {
 	}
 	if has021(rStale) || branchState(rStale, "stuck rollouts", comparekey.BranchRolloutController) != branchCouldNotCheck {
 		t.Errorf("stale status: %+v; want could not check and no 021", rStale.Installs[0])
+	}
+}
+
+// The kept copy is chosen after list invalidation: a complete list that a conflicting
+// sibling invalidates no longer qualifies, so every step reads the independent read (Q8 review P2).
+func TestKeptCopyChosenAfterInvalidation(t *testing.T) {
+	d := controller(1, 1)
+	b := testutil.ControllerDeployment("kgw", "b", "cr.kgateway.dev/kgateway-dev/kgateway:v2.4.7", 1, 1)
+	b.ResourceVersion = "7"
+	b2 := b.DeepCopy()
+	b2.ResourceVersion = "8" // two different copies of b conflict it
+	in := plain(t, d, true)
+	in.Observations = append(in.Observations,
+		Observation{Object: toU(t, d), Source: "list", List: "deps"},
+		Observation{Object: toU(t, b), Source: "list", List: "deps"},
+		Observation{Object: toU(t, b2), Source: "get"})
+	in.Lists = []List{{ID: "deps", Kind: deploymentKind, Namespace: "kgw", State: Complete}}
+	_, asm, err := config(in, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k := asm.kept[ctrlRef]; k.List != "" || len(asm.controllers) != 1 {
+		t.Errorf("kept from list %q, controllers %v; want the independent read, identified", k.List, asm.controllers)
 	}
 }
