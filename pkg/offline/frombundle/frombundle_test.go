@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -112,7 +113,11 @@ func transform(t *testing.T, archive []byte, member func(rel string, data []byte
 			t.Fatal(err)
 		}
 		root, rel, _ := strings.Cut(h.Name, "/")
-		if to, after := member(rel, data); to != rel || !bytes.Equal(after, data) {
+		to, after := member(rel, data)
+		if to == "" {
+			continue // the member is dropped from the archive
+		}
+		if to != rel || !bytes.Equal(after, data) {
 			h.Name, data = root+"/"+to, after
 			sizes[to] = len(data)
 		}
@@ -264,6 +269,290 @@ func recorded021(exact bool) offline.Recorded {
 		r.Reason = comparekey.ReasonProgressDeadline
 	}
 	return r
+}
+
+// A field the typed schema does not know, such as a newer cluster's status field, is
+// ignored: with it in both copies, writer/clean still decides 005 and 021 and clears them.
+func TestUnknownFieldStillDecides(t *testing.T) {
+	extra := both(replace(`(\n(\s+)readyReplicas: 1\n)`, "${1}${2}futureField: 3\n"))
+	r, ir := runOn(t, input(t, rebuild(t, fixture(t, "writer/clean.tar.gz"), extra)))
+	if got := outcome(ir, "controller pods"); !slices.Equal(got, []string{decidedState}) {
+		t.Errorf("005: %v; want decided", got)
+	}
+	if got := outcome(ir, "stuck rollouts"); !slices.Contains(got, decidedState) {
+		t.Errorf("021: %v; want the controller branch decided", got)
+	}
+	recs := []offline.Recorded{recorded005(true), recorded021(true)}
+	if got := classes(offline.Compare(recs, r)); !slices.Equal(got, []offline.DiffClass{offline.ClearedOffline, offline.ClearedOffline}) {
+		t.Errorf("recorded 005 and 021 %v; want both cleared", got)
+	}
+}
+
+// Members that are not usable evidence still block their UIDs, so no copy decides alone:
+// a list that does not re-encode, a value that does not read back as itself at the
+// first decode, and a value the typed form would narrow (step 5 re-review r7, Q8 review).
+func TestUnusableEvidenceBlocks(t *testing.T) {
+	truncated := manifestItems(workloadCopy, func(m map[string]any) { m["reason"] = "truncated: cut at the member limit" })
+	for _, c := range []struct {
+		name     string
+		edits    map[string]func(string) string
+		install  bool                 // whether an install is still detected
+		manifest func(map[string]any) // edits the manifest; nil for none
+	}{
+		{".nan in the workload copy", map[string]func(string) string{workloadCopy: replace(`(\n(\s+)replicas: 1\n)`, "${1}${2}x: .nan\n")}, true, nil},
+		// The evidence gate refuses a truncated member, but its intact bytes still yield its UIDs.
+		{"workload list marked truncated, payload intact", nil, true, truncated},
+		// A truncated copy whose bytes do not parse may hold another version: Deployment
+		// evidence in its namespace is incomplete, so no read qualifies.
+		{"workload list truncated and unparseable", map[string]func(string) string{workloadCopy: func(string) string { return "items: [\n" }}, true, truncated},
+		// Codex r3 case 1: cut after `items:`, which parses as null and recovers no UID.
+		{"workload list cut after items:", map[string]func(string) string{workloadCopy: func(string) string { return "apiVersion: v1\nitems:\n" }}, true, truncated},
+		{"-0.0 in the workload copy, 0 in the install copy", map[string]func(string) string{
+			workloadCopy: replace(`(\n(\s+)readyReplicas: 1\n)`, "${1}${2}unavailableReplicas: -0.0\n"),
+			installCopy:  replace(`(\n(\s+)readyReplicas: 1\n)`, "${1}${2}unavailableReplicas: 0\n"),
+		}, true, nil},
+		// The install member reads as a List and is rejected; its own top-level UID still blocks.
+		{"items: [] on the install member", map[string]func(string) string{installCopy: replace(`^`, "items: []\n")}, true, nil},
+		{"spec.replicas 4294967297 in both copies", both(replace(`(\n\s+)replicas: 1\n`, "${1}replicas: 4294967297\n")), false, nil},
+		{"readyReplicas 4294967296 in both copies", both(replace(`(\n\s+)readyReplicas: 1\n`, "${1}readyReplicas: 4294967296\n")), false, nil},
+	} {
+		var manifest []func(map[string]any)
+		if c.manifest != nil {
+			manifest = append(manifest, c.manifest)
+		}
+		in := input(t, rebuild(t, fixture(t, "writer/clean.tar.gz"), c.edits, manifest...))
+		if c.manifest != nil {
+			if i := slices.IndexFunc(in.Lists, func(l offline.List) bool { return l.ID == workloadCopy }); i < 0 || in.Lists[i].State == offline.Complete {
+				t.Errorf("%s: workload list %+v; want not complete", c.name, in.Lists)
+			}
+		}
+		r, err := offline.Run(context.Background(), in, offline.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := len(r.Installs) == 1; got != c.install || len(r.Installs) > 1 {
+			t.Errorf("%s: installs %+v; want detected %v", c.name, r.Installs, c.install)
+		}
+		for _, ir := range r.Installs {
+			for _, check := range []string{"controller pods", "stuck rollouts"} {
+				if got := outcome(ir, check); slices.Contains(got, decidedState) {
+					t.Errorf("%s: %s %v; want could not check", c.name, check, got)
+				}
+			}
+		}
+		recs := []offline.Recorded{recorded005(true), recorded021(true)}
+		if got := classes(offline.Compare(recs, r)); !slices.Equal(got, []offline.DiffClass{offline.UndecidedOffline, offline.UndecidedOffline}) {
+			t.Errorf("%s: recorded 005 and 021 %v; want undecided offline", c.name, got)
+		}
+	}
+}
+
+// Design §6.2 rule 4, the clean-capture gate: any gap anywhere in the bundle leaves the
+// controller branches undecided, even beside a complete workload list. A copy the writer
+// never wrote (a denied or failed record) is no gap.
+func TestCleanCaptureGate(t *testing.T) {
+	clean := fixture(t, "writer/clean.tar.gz")
+	const resPath = "resources/apps/Deployment/kgateway-system/kgateway.yaml"
+	const otherRes = "resources/apps/Deployment/kgateway-system/other.yaml"
+	const ctrlLog = "controller/kgateway-system/kgateway-7d9f8b6c5-abcde/logs/other.log"
+	const nsMember = "workloads/kgateway-system/namespace.yaml"
+	wrongSize := func(p string) func(map[string]any) {
+		return manifestItems(p, func(m map[string]any) { m["size"] = float64(7) })
+	}
+	for _, c := range []struct {
+		name    string
+		archive []byte
+		decides bool
+	}{
+		{"install member size mismatch", rebuild(t, clean, nil, wrongSize(installCopy)), false},
+		{"blind resources/apps/Deployment member", rebuild(t, renamed(t, clean, installCopy, resPath), nil, wrongSize(resPath)), false},
+		// Codex q8 r4: an ordinary Deployment whose redacted boolean fails typed conversion,
+		// beside the healthy controller with an intact install/ copy.
+		{"ordinary Deployment with a redacted boolean", rebuild(t, clean, map[string]func(string) string{workloadCopy: replace(`items:\n`,
+			"items:\n- apiVersion: apps/v1\n  kind: Deployment\n  metadata:\n    name: other\n    namespace: kgateway-system\n    resourceVersion: \"5\"\n    uid: other-uid\n"+
+				"  spec:\n    template:\n      spec:\n        automountServiceAccountToken: \"[redacted]\"\n")}), false},
+		// A denied record wrote no copy: the member is gone, so the install read decides (ruling 1).
+		{"denied workload list: the install read decides", transform(t, clean, func(rel string, data []byte) (string, []byte) {
+			if rel == workloadCopy {
+				return "", nil
+			}
+			return rel, data
+		}, manifestItems(workloadCopy, func(m map[string]any) { m["status"], m["reason"] = "denied", "403" })), true},
+		// Codex q8 r5 #1: a resources/ Deployment that discovery rejects (served.json unusable)
+		// still counts, through its path-implied kind and namespace.
+		{"resources Deployment rejected on discovery", rebuild(t, renamed(t, clean, routeList+"/default/example.yaml", otherRes), map[string]func(string) string{
+			otherRes: func(string) string {
+				return "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: other\n  namespace: kgateway-system\n  resourceVersion: \"5\"\n  uid: other-uid\n" +
+					"spec:\n  template:\n    spec:\n      automountServiceAccountToken: \"[redacted]\"\n"
+			},
+			kgwbundle.ServedPath: func(string) string { return "{" },
+		}), false},
+		// Codex q8 r6 #1: the same rejection with no UID to recover still blocks.
+		{"uid-less resources Deployment rejected on discovery", rebuild(t, renamed(t, clean, routeList+"/default/example.yaml", otherRes), map[string]func(string) string{
+			otherRes: func(string) string {
+				return "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: other\n  namespace: kgateway-system\n  resourceVersion: \"5\"\n" +
+					"spec:\n  template:\n    spec:\n      automountServiceAccountToken: \"[redacted]\"\n"
+			},
+			kgwbundle.ServedPath: func(string) string { return "{" },
+		}), false},
+		// A uid-less member rejected for a path mismatch: its rejection is the only gap.
+		{"uid-less resources Deployment that does not match its path", rebuild(t, renamed(t, clean, routeList+"/default/example.yaml", otherRes), map[string]func(string) string{
+			otherRes: func(string) string {
+				return "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: another\n  namespace: kgateway-system\n  resourceVersion: \"5\"\n"
+			},
+		}), false},
+		// Codex q8 r6 P3: a manifest that is not whole, with every member committed.
+		{"manifest not whole, all members committed", rebuild(t, clean, nil, func(item map[string]any) { item["itemsOmitted"] = 1 }), false},
+		// Codex q8 r6 P2 #4: a size-mismatched controller log blocks every decision.
+		{"controller log size mismatch", rebuild(t, clean, nil, wrongSize("controller/kgateway-system/kgateway-7d9f8b6c5-abcde/logs/kgateway.log")), false},
+		// Codex q8 r6 P2 #3: InstallsOmitted with nil WorkloadNamespaces and a failed install GET.
+		// The nil scope makes the workload lists need a whole manifest (§5.3), and
+		// InstallsOmitted makes it not whole, so no copy qualifies: could not check.
+		{"installs omitted, nil workload scope, failed install GET", transform(t, clean, func(rel string, data []byte) (string, []byte) {
+			if rel == installCopy {
+				return "", nil
+			}
+			return rel, data
+		}, manifestItems(installCopy, func(m map[string]any) { m["status"], m["reason"] = "failed", "get failed" }), func(item map[string]any) {
+			s := item["scope"].(map[string]any)
+			s["installsOmitted"] = 2
+			delete(s, "workloadNamespaces")
+		}), false},
+		// Codex q8 r5 #2: the install record is cut from the manifest; its payload stays and disagrees.
+		{"install copy unlisted and disagreeing", rebuild(t, clean, map[string]func(string) string{installCopy: replace(`(\n\s+)readyReplicas: 1\n`, "${1}readyReplicas: 0\n")},
+			func(item map[string]any) {
+				item["items"] = slices.DeleteFunc(item["items"].([]any), func(it any) bool { return it.(map[string]any)["path"] == installCopy })
+			}), false},
+		// Codex q8 r7 #1: CRD metadata that is invalid, or has a clipped annotation.
+		{"CRD metadata invalid", rebuild(t, clean, map[string]func(string) string{kgwbundle.CRDsPath: func(string) string { return "{}" }}), false},
+		{"CRD annotation clipped", rebuild(t, clean, map[string]func(string) string{kgwbundle.CRDsPath: replace(`"channel": "standard"`,
+			`"channel": "standard", "clippedAnnotations": ["gateway.networking.k8s.io/bundle-version"]`)}), false},
+		// Codex q8 r7 #2: an unattributed discovery failure, with no resources/ copies to be rejected.
+		{"unattributed discovery failure, no resources copies", transform(t, clean, func(rel string, data []byte) (string, []byte) {
+			switch {
+			case strings.HasPrefix(rel, "resources/"):
+				return "", nil
+			case rel == kgwbundle.ServedPath:
+				return rel, []byte(strings.Replace(string(data), `"failures": []`, `"failures": [{"group": "", "version": "", "status": "failed", "reason": "timeout"}]`, 1))
+			}
+			return rel, data
+		}, func(item map[string]any) {
+			item["items"] = slices.DeleteFunc(item["items"].([]any), func(it any) bool { return strings.HasPrefix(it.(map[string]any)["path"].(string), "resources/") })
+		}), false},
+		// Codex q8 r7 #3: two ok records for one path; kgwbundle commits at most one.
+		{"two ok records for the install path", rebuild(t, clean, nil, func(item map[string]any) {
+			for _, it := range item["items"].([]any) {
+				if m := it.(map[string]any); m["path"] == installCopy {
+					dup := maps.Clone(m)
+					dup["size"] = float64(3)
+					item["items"] = append(item["items"].([]any), dup)
+					return
+				}
+			}
+		}), false},
+		// Codex q8 r7 #4: a conflicting copy at install/<ns>/<name>.yml, which no reader consumes.
+		{"install copy at a .yml path", rebuild(t, renamed(t, clean, routeList+"/default/example.yaml", "install/kgateway-system/kgateway.yml"), map[string]func(string) string{
+			"install/kgateway-system/kgateway.yml": func(string) string {
+				return "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: kgateway\n  namespace: kgateway-system\n  resourceVersion: \"999\"\n" +
+					"  uid: 16b25fc6-b4bc-49f0-bc05-50da8efe828d\nstatus:\n  readyReplicas: 0\n"
+			},
+		}), false},
+		// Codex q8 r8 #1: an object at a log path; the record's content type is object, not text.
+		{"object at a controller log path", rebuild(t, renamed(t, clean, routeList+"/default/example.yaml", ctrlLog), map[string]func(string) string{
+			ctrlLog: func(string) string {
+				return "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: kgateway\n  namespace: kgateway-system\n  resourceVersion: \"999\"\n" +
+					"  uid: 16b25fc6-b4bc-49f0-bc05-50da8efe828d\n"
+			},
+		}), false},
+		// Codex q8 r8 #2: a discovery failure with a group and no version is unattributed.
+		{"discovery failure with a group and no version", transform(t, clean, func(rel string, data []byte) (string, []byte) {
+			switch {
+			case strings.HasPrefix(rel, "resources/"):
+				return "", nil
+			case rel == kgwbundle.ServedPath:
+				return rel, []byte(strings.Replace(string(data), `"failures": []`, `"failures": [{"group": "apps", "version": "", "status": "failed", "reason": "timeout"}]`, 1))
+			}
+			return rel, data
+		}, func(item map[string]any) {
+			item["items"] = slices.DeleteFunc(item["items"].([]any), func(it any) bool { return strings.HasPrefix(it.(map[string]any)["path"].(string), "resources/") })
+		}), false},
+		// Codex q8 r8 #3: a Deployment with the controller's UID whose items hold the Namespace.
+		{"Namespace member that is a Deployment with items", rebuild(t, clean, map[string]func(string) string{nsMember: func(string) string {
+			return "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: kgateway\n  namespace: kgateway-system\n  resourceVersion: \"999\"\n" +
+				"  uid: 16b25fc6-b4bc-49f0-bc05-50da8efe828d\nitems:\n- apiVersion: v1\n  kind: Namespace\n  metadata:\n    name: kgateway-system\n"
+		}}), false},
+		// Codex q8 r8 #4: a failed attempt that wrote no copy, then a committed retry at the same path.
+		{"failed attempt before a committed retry", rebuild(t, clean, nil, func(item map[string]any) {
+			item["items"] = append(item["items"].([]any), map[string]any{"path": routeList + "/default/example.yaml", "status": "failed", "reason": "timeout"})
+		}), true},
+	} {
+		r, err := offline.Run(context.Background(), input(t, c.archive), offline.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(r.Installs) != 1 {
+			t.Fatalf("%s: installs %+v; want one", c.name, r.Installs)
+		}
+		for _, check := range []string{"controller pods", "stuck rollouts"} {
+			if got := slices.Contains(outcome(r.Installs[0], check), decidedState); got != c.decides {
+				t.Errorf("%s: %s %v; want decided %v", c.name, check, outcome(r.Installs[0], check), c.decides)
+			}
+		}
+		want := offline.UndecidedOffline
+		if c.decides {
+			want = offline.ClearedOffline
+		}
+		recs := []offline.Recorded{recorded005(true), recorded021(true)}
+		if got := classes(offline.Compare(recs, r)); !slices.Equal(got, []offline.DiffClass{want, want}) {
+			t.Errorf("%s: recorded 005 and 021 %v; want %s", c.name, got, want)
+		}
+		// The InstallsOmitted row is a clean capture; it reads could not check because no copy qualifies.
+		gapless := strings.HasPrefix(c.name, "installs omitted")
+		noted := slices.ContainsFunc(r.Coverage, func(n offline.CoverageNote) bool {
+			return n.Input == "capture" && strings.Contains(n.Reason, "not clean")
+		})
+		if want := !c.decides && !gapless; noted != want {
+			t.Errorf("%s: clean-capture note %v; want %v (coverage %+v)", c.name, noted, want, r.Coverage)
+		}
+	}
+}
+
+// Every writer conformance fixture has its expected outcome: 005 and the controller 021
+// both decide, or the capture names its gap. A new fixture must be added here.
+func TestFixturesDecideOrNameTheirGap(t *testing.T) {
+	// The fixtures that name a gap; every other one decides.
+	gaps := map[string]bool{
+		"bounded-manifest": true, // the manifest is not whole
+		"cut-manifest":     true, // the manifest is not whole
+		"identity-changed": true, // proxy items from an unverified Pod identity
+		"outside-bound":    true, // an outside-bound namespace note
+		"truncated-ok-log": true, // a truncated item
+		"v0.1.1":           true, // format 0: no served.json
+	}
+	out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "github.com/DuncanDoyle/kgwbundle").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	names, err := filepath.Glob(filepath.Join(strings.TrimSpace(string(out)), "testdata", "conformance", "writer", "*.tar.gz"))
+	if err != nil || len(names) == 0 {
+		t.Fatalf("fixtures %v, %v", names, err)
+	}
+	for _, f := range names {
+		base := strings.TrimSuffix(filepath.Base(f), ".tar.gz")
+		name := "writer/" + base + ".tar.gz"
+		r, err := offline.Run(context.Background(), input(t, fixture(t, name)), offline.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		decides := func(check string) bool {
+			return slices.ContainsFunc(r.Installs, func(ir offline.InstallResult) bool { return slices.Contains(outcome(ir, check), decidedState) })
+		}
+		gap := slices.ContainsFunc(r.Coverage, func(n offline.CoverageNote) bool { return n.Input == "capture" })
+		want := !gaps[base]
+		if decides("controller pods") != want || decides("stuck rollouts") != want || gap == want {
+			t.Errorf("%s: 005 %v, 021 %v, gap %v; want decided %v", name, decides("controller pods"), decides("stuck rollouts"), gap, want)
+		}
+	}
 }
 
 // Stale or unset generations read could not check and do not clear, even when

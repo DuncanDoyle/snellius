@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -47,6 +48,10 @@ type assembly struct {
 	notes      []CoverageNote
 	// lists are the input lists, by ID, with what assembly left of their completeness.
 	lists map[string]*listState
+	// kept is the one copy of each object that every later step reads (design §5.4).
+	kept map[objects.Ref]observed
+	// gap is the first observation that was dropped as unusable; "" for none (design §6.2 rule 4).
+	gap string
 }
 
 // observed is one observation with its list, nil for an independent read or an unknown list ID.
@@ -88,6 +93,9 @@ func assemble(in Input, served []kinds.Served, unknown map[objects.GroupKind]boo
 			if uid := rawUID(o.Object); uid != "" {
 				dropped[uid] = true
 			}
+			if a.gap == "" {
+				a.gap = "observation " + cmp.Or(o.Source, "without a source") + " could not be read"
+			}
 			a.notes = append(a.notes, CoverageNote{Input: o.Source, Reason: "observation without a kind or name"})
 			if l := lists[o.List]; l != nil {
 				l.complete = false // a dropped member leaves the list not whole
@@ -101,7 +109,6 @@ func assemble(in Input, served []kinds.Served, unknown map[objects.GroupKind]boo
 		byRef[r] = append(byRef[r], observed{Observation: o, list: lists[o.List]})
 	}
 	a.close(lists, byRef)
-	kept := make([]*unstructured.Unstructured, 0, len(order))
 	claims := map[types.UID][]objects.Ref{}
 	for _, r := range order {
 		obs := byRef[r]
@@ -115,7 +122,6 @@ func assemble(in Input, served []kinds.Served, unknown map[objects.GroupKind]boo
 				claims[uid] = append(claims[uid], r)
 			}
 		}
-		kept = append(kept, keep(obs).Object)
 	}
 	// One UID claimed by two objects, or also by an unusable observation, conflicts
 	// every claimant, before any selector drops one (review #1, step 5 re-review r5).
@@ -134,12 +140,20 @@ func assemble(in Input, served []kinds.Served, unknown map[objects.GroupKind]boo
 			}
 		}
 	}
+	// The kept copy is chosen once, after every list is invalidated; the snapshot, the
+	// detector, the captured copy and the guards all read this one observation.
+	a.kept = make(map[objects.Ref]observed, len(order))
+	kept := make([]*unstructured.Unstructured, 0, len(order))
+	for _, r := range order {
+		a.kept[r] = keep(byRef[r])
+		kept = append(kept, a.kept[r].Object)
+	}
 	snap, err := a.snapshot(in, kept, byRef, served, unknown, lists, podSel, depSel, proxySel)
 	if err != nil {
 		return nil, err
 	}
 	a.snap = snap
-	a.identify(in, byRef)
+	a.identify(in)
 	return a, nil
 }
 
@@ -180,7 +194,9 @@ func normalize(in Input) Input {
 	for i, o := range in.Observations {
 		if u := normalized(o.Object); u != nil {
 			in.Observations[i].Object = u
-		} else if uid := rawUID(o.Object); uid != "" {
+			continue
+		}
+		if uid := rawUID(o.Object); uid != "" {
 			in.Observations[i].Object = &unstructured.Unstructured{Object: map[string]any{"metadata": map[string]any{"uid": string(uid)}}}
 		} else {
 			in.Observations[i].Object = nil
@@ -189,7 +205,9 @@ func normalize(in Input) Input {
 	return in
 }
 
-// normalized is u read back from its JSON encoding; nil when u does not round-trip.
+// normalized is u read back from its JSON encoding; nil when u does not round-trip
+// or is not a fixed point: the read-back must encode to the same bytes. A number such
+// as 1000000000000000100.0 or -0 reads back as another value, so it makes u unusable.
 func normalized(u *unstructured.Unstructured) *unstructured.Unstructured {
 	if u == nil {
 		return nil
@@ -202,7 +220,166 @@ func normalized(u *unstructured.Unstructured) *unstructured.Unstructured {
 	if err := utiljson.Unmarshal(b, &m); err != nil || m == nil {
 		return nil
 	}
-	return &unstructured.Unstructured{Object: m}
+	if again, err := json.Marshal(m); err != nil || !bytes.Equal(again, b) {
+		return nil
+	}
+	n := &unstructured.Unstructured{Object: m}
+	if !typedIdentity(n) {
+		return nil
+	}
+	return n
+}
+
+// typedFor is a new typed object for the kinds assembly converts; nil for any other kind.
+func typedFor(gk objects.GroupKind) any {
+	switch gk {
+	case deploymentKind:
+		return &appsv1.Deployment{}
+	case podKind:
+		return &corev1.Pod{}
+	case namespaceKind:
+		return &corev1.Namespace{}
+	case cache.ServicesKind:
+		return &corev1.Service{}
+	case cache.EndpointSlicesKind:
+		return &discoveryv1.EndpointSlice{}
+	}
+	return nil
+}
+
+// typedIdentity reports whether u, of a kind assembly converts, survives raw → typed
+// → raw: every value at a path the typed schema knows reads back unchanged. This
+// rejects a changed known value, such as an int32 field holding 4294967297 or
+// 4294967296 (read as 0). Paths the schema does not know are ignored, so an object
+// from a newer cluster stays usable.
+func typedIdentity(u *unstructured.Unstructured) bool {
+	r := objects.RefOf(u)
+	t := typedFor(objects.GroupKind{Group: r.Group, Kind: r.Kind})
+	if t == nil {
+		return true
+	}
+	if runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, t) != nil {
+		return false
+	}
+	back, err := runtime.DefaultUnstructuredConverter.ToUnstructured(t)
+	return err == nil && knownWithin(u.Object, back, reflect.TypeOf(t))
+}
+
+var (
+	marshalerType   = reflect.TypeFor[json.Marshaler]()
+	unmarshalerType = reflect.TypeFor[json.Unmarshaler]()
+)
+
+// knownWithin reports whether every value of raw at a path that type t knows is in
+// back unchanged (within). A type with its own JSON form, such as a time or a
+// quantity, is compared whole; a field t does not know is skipped.
+func knownWithin(raw, back any, t reflect.Type) bool {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t.Implements(marshalerType) || reflect.PointerTo(t).Implements(unmarshalerType) {
+		return within(raw, back)
+	}
+	switch t.Kind() {
+	case reflect.Struct, reflect.Map:
+		rm, ok := raw.(map[string]any)
+		if !ok {
+			return within(raw, back)
+		}
+		bm, _ := back.(map[string]any)
+		for k, v := range rm {
+			var ft reflect.Type
+			known := true
+			if t.Kind() == reflect.Struct {
+				ft, known = jsonField(t, k)
+			} else {
+				ft = t.Elem() // a map's values
+			}
+			if known && !knownWithin(v, bm[k], ft) {
+				return false
+			}
+		}
+		return true
+	case reflect.Slice:
+		rs, ok := raw.([]any)
+		if !ok || t.Elem().Kind() == reflect.Uint8 {
+			return within(raw, back)
+		}
+		bs, _ := back.([]any)
+		if len(rs) != 0 && len(rs) != len(bs) {
+			return false
+		}
+		for i := range rs {
+			if !knownWithin(rs[i], bs[i], t.Elem()) {
+				return false
+			}
+		}
+		return true
+	}
+	return within(raw, back)
+}
+
+// jsonField is the type of struct t's field named name in JSON, looking through
+// inlined embedded structs; false when t has no such field.
+func jsonField(t reflect.Type, name string) (reflect.Type, bool) {
+	for i := range t.NumField() {
+		f := t.Field(i)
+		tag, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		switch {
+		case tag == "-":
+		case tag == "" && f.Anonymous:
+			et := f.Type
+			for et.Kind() == reflect.Pointer {
+				et = et.Elem()
+			}
+			if et.Kind() == reflect.Struct {
+				if ft, ok := jsonField(et, name); ok {
+					return ft, true
+				}
+			}
+		case tag == name, tag == "" && f.Name == name:
+			return f.Type, true
+		}
+	}
+	return nil, false
+}
+
+// within reports whether every value of x is in y unchanged. null, [], {}, 0, false and
+// "" count as absent, because the typed form cannot tell them from absence; y may hold more.
+func within(x, y any) bool {
+	switch xv := x.(type) {
+	case nil:
+		return true
+	case int64, float64, bool, string:
+		if y == nil && reflect.ValueOf(xv).IsZero() {
+			return true
+		}
+	case map[string]any:
+		yv, _ := y.(map[string]any)
+		for k, v := range xv {
+			if !within(v, yv[k]) {
+				return false
+			}
+		}
+		return true
+	case []any:
+		yv, _ := y.([]any)
+		if len(xv) == 0 {
+			return true
+		}
+		if len(xv) != len(yv) {
+			return false
+		}
+		for i := range xv {
+			if !within(xv[i], yv[i]) {
+				return false
+			}
+		}
+		return true
+	}
+	bx, ex := json.Marshal(x)
+	by, ey := json.Marshal(y)
+	return ex == nil && ey == nil && bytes.Equal(bx, by)
 }
 
 // rawUID is u's metadata.uid when it is a string, read without trusting the rest of u.
@@ -215,12 +392,16 @@ func rawUID(u *unstructured.Unstructured) types.UID {
 	return types.UID(s)
 }
 
-// keep picks the copy assembly keeps: from a list complete for its domain,
-// else from any list, else the first read.
+// keep picks the copy assembly keeps: a qualifying one first (from a list complete
+// for its domain, else an independent read), else one from any list. So the
+// snapshot, the detector, the captured copy and the freshness guards read the qualifying copy.
 func keep(obs []observed) observed {
 	r := objects.RefOf(obs[0].Object)
 	gk := objects.GroupKind{Group: r.Group, Kind: r.Kind}
 	if i := slices.IndexFunc(obs, func(o observed) bool { return o.list.covers(gk, r.Namespace) }); i >= 0 {
+		return obs[i]
+	}
+	if i := slices.IndexFunc(obs, func(o observed) bool { return o.List == "" }); i >= 0 {
 		return obs[i]
 	}
 	if i := slices.IndexFunc(obs, func(o observed) bool { return o.List != "" }); i >= 0 {
@@ -229,19 +410,31 @@ func keep(obs []observed) observed {
 	return obs[0]
 }
 
-// identify marks each selected install's controller Deployment that has a
-// qualifying read and no conflict (design §6.2), keeping the captured copy the
-// health guard compares the install's Deployment against.
-func (a *assembly) identify(in Input, byRef map[objects.Ref][]observed) {
+// identify marks each selected install's controller Deployment whose kept copy
+// qualifies and has no conflict (design §6.2), recording that exact copy as the
+// captured one the health guard compares the install's Deployment against.
+func (a *assembly) identify(in Input) {
+	// Design §6.2 rule 4, the clean-capture gate, on the final state: any dropped
+	// observation or conflicted object anywhere identifies no Deployment at all.
+	gap := a.gap
+	if gap == "" && len(a.conflicted) > 0 {
+		gap = "conflicted: " + slices.SortedFunc(maps.Keys(a.conflicted), objects.Ref.Compare)[0].String()
+	}
+	if gap != "" {
+		a.notes = append(a.notes, CoverageNote{Input: "capture", Reason: "not clean, so no controller Deployment is identified: " + gap})
+		return
+	}
 	for _, s := range in.Installs {
 		r := objects.Ref{Group: deploymentKind.Group, Kind: deploymentKind.Kind, Namespace: s.Namespace, Name: s.Deployment}
-		obs := byRef[r]
-		qualifying := slices.ContainsFunc(obs, func(o observed) bool { return o.List == "" || o.list.covers(deploymentKind, r.Namespace) })
-		if len(obs) == 0 || !qualifying || a.conflicted[r] {
+		k, ok := a.kept[r]
+		if !ok {
 			continue
 		}
+		if k.List != "" && !k.list.covers(deploymentKind, r.Namespace) {
+			continue // no qualifying read: keep prefers one whenever it exists
+		}
 		var d appsv1.Deployment
-		if u := keep(obs).Object; u.GetUID() != "" && convert(u, &d) == nil {
+		if u := k.Object; u.GetUID() != "" && convert(u, &d) == nil {
 			a.controllers[d.UID] = install.NewCaptured(&d)
 		}
 	}

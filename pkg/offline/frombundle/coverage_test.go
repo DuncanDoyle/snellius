@@ -47,10 +47,18 @@ func (c coverage) state(id string) offline.ListState {
 	return l.State
 }
 
+// readable are the observations that carry an object with a name: not the gap and
+// UID-claim observations that assembly drops.
+func (c coverage) readable() []offline.Observation {
+	return slices.DeleteFunc(slices.Clone(c.in.Observations), func(o offline.Observation) bool {
+		return o.Object == nil || o.Object.GetName() == ""
+	})
+}
+
 // observed counts the observations of ref.
 func (c coverage) observed(ref objects.Ref) int {
 	n := 0
-	for _, o := range c.in.Observations {
+	for _, o := range c.readable() {
 		if objects.RefOf(o.Object) == ref {
 			n++
 		}
@@ -145,7 +153,7 @@ func asClean(t *testing.T, c coverage) {
 		}
 	}
 	var copies []string
-	for _, o := range c.in.Observations {
+	for _, o := range c.readable() {
 		if objects.RefOf(o.Object) == gatewayClassRef {
 			copies = append(copies, string(o.Object.GetUID())+"/"+o.Object.GetResourceVersion())
 		}
@@ -234,7 +242,7 @@ var expectations = map[string]func(*testing.T, coverage){
 				t.Errorf("%s: a cluster-wide list under -n", id)
 			}
 		}
-		for _, o := range c.in.Observations {
+		for _, o := range c.readable() {
 			if objects.RefOf(o.Object) == gatewayRef && o.List != gatewayList+"/kgateway-system" {
 				t.Errorf("Gateway in list %q; want its namespace's list", o.List)
 			}
@@ -269,7 +277,7 @@ var expectations = map[string]func(*testing.T, coverage){
 	},
 	"writer/identity-changed.tar.gz": func(t *testing.T, c coverage) {
 		asClean(t, c)
-		if slices.ContainsFunc(c.in.Observations, func(o offline.Observation) bool { return strings.HasPrefix(o.Source, "proxies/") }) {
+		if slices.ContainsFunc(c.readable(), func(o offline.Observation) bool { return strings.HasPrefix(o.Source, "proxies/") }) {
 			t.Error("an observation from the changed Pod's items")
 		}
 	},
@@ -288,16 +296,16 @@ var expectations = map[string]func(*testing.T, coverage){
 	},
 	// ok.yaml has no apiVersion or namespace, so it does not match its path and is no evidence.
 	"payload/yaml-aliases.tar.gz": func(t *testing.T, c coverage) {
-		if len(c.in.Observations) != 0 {
-			t.Errorf("observations %d; want none", len(c.in.Observations))
+		if n := len(c.readable()); n != 0 {
+			t.Errorf("observations %d; want none", n)
 		}
 		if !c.noted(routeList+"/default/r.yaml", string(kgwbundle.ReasonUndecodable)) || !c.noted(routeList+"/default/ok.yaml", "does not match its path") {
 			t.Error("no notes for r.yaml and ok.yaml")
 		}
 	},
 	"payload/deep-json.tar.gz": func(t *testing.T, c coverage) {
-		if len(c.in.Observations) != 0 {
-			t.Errorf("observations %d; want none", len(c.in.Observations))
+		if n := len(c.readable()); n != 0 {
+			t.Errorf("observations %d; want none", n)
 		}
 		if !c.noted(routeList+"/default/ok.yaml", "does not match its path") {
 			t.Error("no note for ok.yaml")
@@ -601,7 +609,10 @@ func TestReviewR1Coverage(t *testing.T) {
 		if got := classes(offline.Compare([]offline.Recorded{recorded005(true)}, r)); !slices.Equal(got, []offline.DiffClass{offline.UndecidedOffline}) {
 			t.Errorf("recorded 005 %v; want undecided offline", got)
 		}
-		if slices.ContainsFunc(in.Observations, func(o offline.Observation) bool { return o.Source == mismatched }) {
+		// Only its UID may remain, as an unusable claim without a name.
+		if slices.ContainsFunc(in.Observations, func(o offline.Observation) bool {
+			return o.Source == mismatched && o.Object != nil && o.Object.GetName() != ""
+		}) {
 			t.Error("the mismatched member observed")
 		}
 	})
