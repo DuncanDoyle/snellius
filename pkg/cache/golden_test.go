@@ -18,6 +18,28 @@ import (
 
 var updateSnapshot = flag.Bool("update-snapshot", false, "rewrite the snapshot goldens under testdata")
 
+// Access keeps its wire names; notCollected appears only when set.
+func TestAccessJSON(t *testing.T) {
+	for _, c := range []struct {
+		a    Access
+		want string
+	}{
+		{Access{OK: true}, `{"ok":true}`},
+		{Access{}, `{"ok":false}`},
+		{Access{Err: "boom"}, `{"ok":false,"error":"boom"}`},
+		{Access{Err: "forbidden: no", Denied: true}, `{"ok":false,"error":"forbidden: no","denied":true}`},
+		{Access{NotCollected: true}, `{"ok":false,"notCollected":true}`},
+	} {
+		b, err := json.Marshal(c.a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(b) != c.want {
+			t.Errorf("%+v: got %s, want %s", c.a, b, c.want)
+		}
+	}
+}
+
 // gvrKeys keys m by GVR.String(), which encoding/json can marshal.
 func gvrKeys[V any](m map[schema.GroupVersionResource]V) map[string]V {
 	if m == nil {
