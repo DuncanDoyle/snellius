@@ -1,6 +1,6 @@
 # Bundle library (E16): Design
 
-**Status:** r2, draft. r1 went to the Codex design review (`reviews/design-codex.md`, 13 findings, all accepted by the parent session). r2 takes all 13 and the parent ruling recorded as D-157. Awaiting owner approval. Calls marked (our call) are open to change.
+**Status:** r3, draft. r1 went to the Codex design review (`reviews/design-codex.md`, 13 findings, all accepted). r2 went to the re-review (`reviews/design-codex-r2.md`, N1–N8 plus partial items). r3 takes them and the amended parent ruling D-157. Awaiting owner approval. Calls marked (our call) are open to change.
 **Date:** 2026-12-04
 **Base:** `91e7d1c` (main after #77; the design adds no code)
 **Edge:** E16 (program file at kgateway-tooling `386d436`); asks from [snellius#74](https://github.com/DuncanDoyle/snellius/issues/74) and kgwctl Phase 4c design r5 §2 DD-1, §5.2, §7 (kgwctl D-037 … D-040)
@@ -13,8 +13,8 @@
 A support bundle is one capture of a cluster. kgwctl writes it, and `kgwctl bundle analyze` reads it. Its Phase 4c.4 ("offline recompute") needs the Snellius engine to run once on a bundle, with no cluster. Later, Snellius bundle mode shows a bundle in the UI.
 
 This release gives other Go programs that engine run as a library:
-1. Read a bundle through `github.com/DuncanDoyle/kgwbundle` `v0.2.1`, or take plain objects and facts, and run the engine once under the offline rules.
-2. Decide only what one snapshot provably decides. In this release that is a small set of branches (§7, D-157). Everything else reads "could not check".
+1. Read a bundle through `github.com/DuncanDoyle/kgwbundle` `v0.2.1`, or take plain observations, and run the engine once under the offline rules.
+2. Decide only what one snapshot provably decides (D-157): KGWUI-004, KGWUI-023 as "corroborated, not established", KGWUI-024's positive withheld signal, KGWUI-005 and KGWUI-021. Every other branch reads "could not check".
 3. Return the recomputed results apart from the findings recorded at capture, and classify the differences per finding (§8).
 
 It also fixes [snellius#79](https://github.com/DuncanDoyle/snellius/issues/79) (§12).
@@ -27,9 +27,9 @@ It also fixes [snellius#79](https://github.com/DuncanDoyle/snellius/issues/79) (
 - No offline opt-in for downstream checks. They read "could not check" (§7.1).
 
 ### Anti-goals
-- **Missing reads as clean.** Data that is absent, denied, cut or not proven complete never reads as an empty list, a passing check, a healthy install or a cleared finding.
+- **Missing reads as clean.** Data that is absent, denied, cut, conflicting or not proven complete never reads as an empty list, a passing check, a healthy install or a cleared finding.
 - **A hold matures by time.** One snapshot never proves a finding that needs time. The clock never advances.
-- **Recorded and recomputed in one list.** They come from different engine versions and moments; they stay apart.
+- **Recorded and recomputed in one list.** They stay apart.
 - **Two assessments.** The library publishes one result. No exported model can read green where the result says "could not check".
 - **A second engine.** Offline runs the same checks, cache transforms and engine as live mode.
 
@@ -37,33 +37,33 @@ It also fixes [snellius#79](https://github.com/DuncanDoyle/snellius/issues/79) (
 
 | # | Input | Output |
 |---|---|---|
-| R1 | A readable format-1 bundle | Objects from usable evidence enter the snapshot. Each input's completeness is stated per listing domain (§5) |
+| R1 | A readable format-1 bundle | Usable observations enter the snapshot with their provenance. Each input's completeness is stated per listing domain (§5) |
 | R2 | A format-0 bundle (kgwctl `v0.1.x`) | Same; every input in `Missing()` is not complete |
 | R3 | An input not proven complete | Its objects stay as positive evidence; any conclusion that needs absence reads "could not check" |
-| R4 | A run | `Now` = manifest capture end; fresh engine state; exactly one `Compute` |
-| R5 | A branch the matrix marks decide-now (§7.2) | Decided, with its subjects marked assessed when its prerequisites hold |
-| R6 | Any other branch, and every downstream check | "could not check" |
-| R7 | KGWUI-023 offline | "corroborated, not established", with Service, port and endpoint counts |
+| R4 | Two usable observations of one object that disagree | The object is conflicted; every branch that touches it reads "could not check" (§5.4) |
+| R5 | A run | `Now` = manifest capture end; fresh engine state; exactly one `Compute` |
+| R6 | A decide-now branch (§7.2) | Decided; a subject is assessed only when its prerequisites, including proven ownership edges (§5.7), hold |
+| R7 | Any other branch, and every downstream check | "could not check", applied before comparison and roll-up |
 | R8 | Recorded findings, supplied by the caller | Per finding: changed, cleared offline, undecided offline, new offline (§8) |
 | R9 | Any result | The Snellius module version; convergence `unknown`; install state never healthy |
-| R10 | Plain objects and facts, no archive | The same run (kgwctl Phase 5 overlay) |
+| R10 | Plain observations, no archive | The same run (kgwctl Phase 5 overlay) |
 
 ## 3. Placement (D-151)
 
 | Piece | Home | Why |
 |---|---|---|
 | Snapshot facts (Pod and Deployment selection, Service, EndpointSlice and Event facts, CRD metadata, fingerprint) | moved from `pkg/cache` into `internal/cachefacts`, used by the informers and by offline assembly | one copy of each transform; nothing new exported |
-| Offline assembly | `pkg/offline`, unexported, on `internal/cachefacts` | not part of the tagged contract (review #9) |
+| Offline assembly, provenance and conflicts | `pkg/offline`, unexported, on `internal/cachefacts` | not part of the tagged contract |
 | Offline rules and the branch matrix | `pkg/health`, unexported | each rule knows what one snapshot proves (kgwctl DD-1 (d)) |
-| Offline mode through evaluation | one `engine.Config` field | the engine's own roll-up applies the rules, so there is one assessment (review #5) |
-| Input, run, result, comparison | `pkg/offline` | no archive import, so plain objects work (R10) |
+| Offline mode through evaluation | one `engine.Config` field | the engine's own roll-up applies the rules, so there is one assessment |
+| Input, run, result, comparison | `pkg/offline` | no archive import, so plain observations work (R10) |
 | Bundle → input | `pkg/offline/frombundle` | the only package that imports kgwbundle |
 
-Rejected: fake clients behind `cache.ListOnce` (test fakes in production; they ignore the Events field selector; an error cannot say "not collected"); one `pkg/bundle` (clashes with kgwctl's `pkg/bundle`); an exported `cache.Assemble` (its contract is not settled and no consumer needs it, review #9).
+Rejected: fake clients behind `cache.ListOnce` (test fakes in production; they ignore the Events field selector; an error cannot say "not collected"); one `pkg/bundle` (clashes with kgwctl's `pkg/bundle`); an exported `cache.Assemble` (unsettled contract; no consumer needs it).
 
 ## 4. Exported API (the E16 contract)
 
-The tagged contract is §4.1 and §4.2. §4.3 lists exported names that exist only so packages can wire offline mode; they are not part of the contract and may change in any minor.
+The tagged contract is §4.1 and §4.2. §4.3 lists exported names that exist only to wire offline mode; they are not part of the contract and may change in any minor.
 
 ### 4.1 `pkg/offline`
 
@@ -73,21 +73,21 @@ The tagged contract is §4.1 and §4.2. §4.3 lists exported names that exist on
 type Input struct {
 	// Start and End bound every observation; End is the engine's Now.
 	Start, End time.Time
-	// Objects are every object the source holds as usable evidence, whether
-	// its list is complete or not. They are positive evidence only.
-	Objects []*unstructured.Unstructured
-	// Lists state, per input and listing domain, whether the objects of that
-	// domain are the whole population (§5.1).
+	// Observations are every usable object, each with where it came from.
+	// They are positive evidence; a list's completeness is in Lists.
+	Observations []Observation
+	// Lists state, per input and listing domain, whether the observations
+	// that name that list are the whole population (§5.1).
 	Lists []List
 	// Discovery is what the API server served, per group version (§5.5).
 	Discovery Discovery
-	// ResourceBound is the namespace bound of resource collection ("" for
-	// none); WorkloadNamespaces are the namespaces whose workload lists were
-	// requested (nil for all); OutsideBound are namespaces the bound left out.
+	// ResourceBound is the -n bound ("" for none); WorkloadNamespaces are the
+	// namespaces whose workload lists were requested (nil for all);
+	// OutsideBound are namespaces the bound left out.
 	ResourceBound      string
 	WorkloadNamespaces []string
 	OutsideBound       []string
-	// Installs carry the captured discovery scope per install (§5.1).
+	// Installs carry the captured install and discovery scope per install.
 	Installs []InstallScope
 	// Excluded counts objects left out on purpose, per kind and reason.
 	Excluded []Exclusion
@@ -102,19 +102,29 @@ type Input struct {
 	Notes []CoverageNote
 }
 
+// Observation is one usable object and its provenance.
+type Observation struct {
+	Object *unstructured.Unstructured
+	// Source names the read, such as a bundle path; List is the ID of the
+	// list it belongs to, or "" when it belongs to none (an independent read).
+	Source, List string
+	Observed     Window
+}
+
 // List is one listing domain of one input.
 type List struct {
+	ID        string
 	Kind      objects.GroupKind // a served kind, or core Pod, Deployment, Namespace, Service, EndpointSlice, Event, proxy Pod, CRD
 	Namespace string            // the domain; "" for cluster-wide
 	State     ListState         // Complete, Filtered, Denied, Failed, NotCollected
 	Reason    string
-	Observed  Window // when the list was read; zero when the source does not say
+	Observed  Window
 }
 
 // Window bounds one observation. A zero or reversed window proves nothing.
 type Window struct{ Start, End time.Time }
 
-// PodText is one Pod's text evidence (Prometheus metrics).
+// PodText is one Pod's Prometheus metrics.
 type PodText struct {
 	Namespace, Pod, UID string
 	Observed            Window
@@ -130,7 +140,7 @@ type Options struct {
 
 const DefaultTolerance = 30 * time.Second
 
-// Run checks in, builds the snapshot, runs a fresh engine once in offline
+// Run checks in, assembles the snapshot, runs a fresh engine once in offline
 // mode and returns its one assessment. It makes no network call.
 func Run(ctx context.Context, in Input, o Options) (*Result, error)
 
@@ -151,65 +161,84 @@ func Version() string
 func Input(b *kgwbundle.Bundle) (offline.Input, error)
 ```
 
-The caller reads the archive with `kgwbundle.Read`, so the archive limits stay in one place. The error is for a programming fault only, such as a nil bundle.
+The caller reads the archive with `kgwbundle.Read`. The error is for a programming fault only, such as a nil bundle.
 
 ### 4.3 Wiring, not contract
-- `cache.Access` gains `NotCollected bool` (`json:"notCollected,omitempty"`), and `cache.ModeOffline`. They are visible in any snapshot, so they are documented; consumers may read them.
-- `health.Input` and `engine.Config` gain `Offline *health.Offline`, because the engine builds `health.Input` (`pkg/engine/engine.go:484`). The type's fields are documented as internal wiring.
+- `cache.Access` gains `NotCollected bool` (`json:"notCollected,omitempty"`), and `cache.ModeOffline`.
+- `health.Input` and `engine.Config` gain `Offline *health.Offline`; the engine builds `health.Input` (`pkg/engine/engine.go:484`).
 - `health.AvailNotCollected` ("not-collected").
-- `health.Finding` gains `CompareKey string` (`json:"-"`), set before IDs are ranked (§8.1). kgwctl reads it when it writes a report (§11).
+- `health.Finding` gains `Compare *health.CompareData` (`json:"-"`): the comparison key and the reason token (§8.1), set by the producing branch before IDs are ranked. kgwctl reads it when it writes a report (§11).
 
-Not exported: assembly, the offline classes, the branch matrix, the `RunContext` hooks the checks use, and any raw engine model.
+Not exported: assembly, provenance handling, the branch matrix, the `RunContext` hooks the checks use, and any raw engine model.
 
 ## 5. Coverage (D-152)
 
-### 5.1 Three domains, kept apart (review #3)
-- **Resource bound.** `Scope.Namespace` (`-n`). It says where resource lists were requested. It never filters objects: an object the bundle holds as usable evidence enters the snapshot wherever it lives (the `writer/outside-bound` Gateway and controller are in `kgateway-system`, outside `-n default`).
+### 5.1 Three domains, kept apart
+- **Resource bound.** `Scope.Namespace` (`-n`). It says where resource lists were requested. It never filters observations: the `writer/outside-bound` Gateway and controller in `kgateway-system` stay in the snapshot.
 - **Listing domains.** Each input's completeness is per namespace, or cluster-wide, from its own records: workload files per namespace, resource records per kind and namespace, the proxy inventory in its own domain (`proxies`, or `proxies/<ns>` under `-n`).
-- **Discovery scope.** Per install, from `Scope.Installs[].Discovery`: which namespaces the controller watches. It feeds KGWUI-004 only.
+- **Discovery scope.** Per install, from `Scope.Installs[].Discovery`. It feeds the namespace-membership edge (§5.7).
 
-### 5.2 Whole manifest (review #4)
-A manifest is whole when all hold: `ItemsOmitted`, `ReplicasOmitted`, `CollectorsOmitted`, `OutsideBoundOmitted`, `WorkloadNamespacesOmitted` and `InstallsOmitted` are 0; no install's discovery scope has `SelectorsOmitted` or `UnwatchedOmitted` above 0; `MemberLimit` is present (`Limit > 0`) with `Refused == 0`; `Truncated` is false; `Finalization` is `complete`; `Metadata(ManifestFile).Clipped` is false. An unlisted payload member is never evidence. A manifest that is not whole makes no list complete, except where §5.3 says a list proves itself.
+### 5.2 Whole manifest
+A manifest is whole when all hold: `ItemsOmitted`, `ReplicasOmitted`, `CollectorsOmitted`, `OutsideBoundOmitted`, `WorkloadNamespacesOmitted` and `InstallsOmitted` are 0; no install's discovery scope has `SelectorsOmitted` or `UnwatchedOmitted` above 0; `MemberLimit` is present (`Limit > 0`) with `Refused == 0`; `Truncated` is false; `Finalization` is `complete`; `Metadata(ManifestFile).Clipped` is false. An unlisted payload member is never evidence.
 
 ### 5.3 Completeness in `v0.2.1`
 
-Objects from usable items always enter the snapshot (review #11). Completeness only decides whether absence means "none".
-
 | Input | Complete in a namespace when | Notes |
 |---|---|---|
-| Workload lists (Pods, Deployments, Services, EndpointSlices, Events) | `workloads/<ns>/<file>.yaml` is usable, decodes as a `List`, every item has the expected kind and that namespace, and the namespace is in a non-clipped `WorkloadNamespaces` (or that is nil and the manifest is whole) | the writer writes a `List` even when empty (`writer/clean`); a list file proves itself |
-| Namespaces | only for a proven population: `WorkloadNamespaces` set and not clipped, and every listed namespace has a usable `namespace.yaml` | with `WorkloadNamespaces` nil, never complete |
-| A resource kind | the manifest is whole; the `resources` collector is `ok`; no record at `resources`, `resources/<group>`, `resources/<group>/<Kind>` or below is not `ok`; every record of the kind is usable; the kind has at least one record | a served kind with no records is `NotCollected` ("no proof the list was complete"); exclusions make it `Filtered` |
-| Proxy Pods | `ProxyInventory.Valid()` with status `ok`, and `replicas` equals the proxy replicas listed in the manifest, each with its records; `{ok, 0}` is complete and empty | complete only in the inventory's own domain: the `-n` namespace when bounded |
+| Workload lists (Pods, Deployments, Services, EndpointSlices, Events) | `workloads/<ns>/<file>.yaml` is usable and decodes as a `List`; every item has the expected kind, that namespace, a name and a UID; no two items share a name or a UID; the namespace is in a non-clipped `WorkloadNamespaces` (or that is nil and the manifest is whole) | the writer writes a `List` even when empty; a list file proves itself. A failed item check makes the list `NotCollected` and keeps no item |
+| Namespaces | `WorkloadNamespaces` set and not clipped, and every listed namespace has a usable `namespace.yaml` whose name matches | proves the requested population only, never membership of any other namespace |
+| A resource kind | the manifest is whole; the `resources` collector is `ok`; no record at `resources`, `resources/<group>`, `resources/<group>/<Kind>` or below is not `ok`; every record of the kind is usable and its object's kind, namespace and name match its path; the kind has at least one record | a served kind with no records is `NotCollected`; exclusions make it `Filtered` |
+| Proxy Pods | `ProxyInventory.Valid()` with status `ok`, and `replicas` equals the proxy replicas listed in the manifest, each with its records; `{ok, 0}` is complete and empty | only in the inventory's own domain |
 | CRDs | `DecodeCRDs` usable and no CRD has `ClippedAnnotations` | |
-| Controller metrics | see §6.2 | |
 
-Record statuses map as: `denied` → `Denied`; `failed`, `timeout`, `dropped` → `Failed`; `skipped`, `disabled` and any evidence reason → `NotCollected`. Format 0: every input in `Missing()` is `NotCollected` ("not in format 0").
+Record statuses map as: `denied` → `Denied`; `failed`, `timeout`, `dropped` → `Failed`; `skipped`, `disabled` and any evidence reason → `NotCollected`. Format 0: every input in `Missing()` is `NotCollected`.
 
-### 5.4 Installs
-The engine detects installs from the Deployments and Pods, as live. An install the manifest names but the engine cannot detect is a coverage note.
+### 5.4 Provenance, duplicates and conflicts (review N5)
+The writer reads some objects twice: controller Deployments in `install/` and `workloads/`, GatewayClasses in `install/` and `resources/`. Each observation keeps its `Source` and `List`.
+- **Same object.** Two observations with the same group, kind, namespace and name are one object when UID and `resourceVersion` are equal. The snapshot keeps one copy with both sources.
+- **Conflict.** Otherwise the object is **conflicted**. The snapshot keeps the copy from the list that is complete for its domain (else the `workloads/` or `resources/` copy), so assembly is deterministic. Every branch whose subject or prerequisite touches a conflicted object reads "could not check".
+- **Complete populations stay closed.** An observation that names no list, or another list, never enters a population that a list declared complete. If a complete list lacks an object that an independent read holds, the object is conflicted and that list's domain no longer counts as complete for absence conclusions.
 
-### 5.5 Discovery, client-free (review #10)
-`Discovery` holds, per group version: `Served` (with its resource list), `Absent` (discovery was complete and the group version was not served), or `Unknown`. A failure that names a group version makes it `Unknown`. A failure without group or version, or format 0, makes every group version `Unknown`, except those with usable objects, which are `Served` for the kinds seen. A registry kind resolves against its versions in preference order: the first `Served` wins; an `Unknown` before it makes the kind unknown; only all `Absent` makes it not served. An unknown kind is in the engine's served list with every list `NotCollected`, so a reference to it never reads "not served". This mapping replaces the discovery call of `kinds.Resolve` (`pkg/kinds/kinds.go:90`) for offline runs; the registry descriptors and their order stay the same.
+### 5.5 Discovery, client-free (review N6)
+`Discovery` holds, per group version: `Served` (with its resource list), `Absent` (discovery was complete and the group version was not served), or `Unknown`. A failure that names a group version makes it `Unknown`. A failure without group or version, or format 0, makes every group version `Unknown`.
+- **Engine resolver.** For each registry descriptor, in its version order: a `Served` group version that lists the resource resolves the kind; a `Served` one without the resource, or an `Absent` one, moves to the next version, as `kinds.Resolve` does (`pkg/kinds/kinds.go:90`); an `Unknown` one makes the kind unknown. An unknown kind stays in the engine's served list with every list `NotCollected`. Its GVR is the version of its usable observations when there are any, so lower-version objects stay visible; else the preferred version.
+- **Reference Catalog.** Built separately with `kinds.NewCatalog(served, unknown)` (`pkg/kinds/catalog.go:24`): the groups of `Unknown` group versions are unknown. Format 0 or an unattributed failure gives a Catalog that knows no group, so a "kind not served" explanation never fires (`pkg/health/own/refs.go:121`).
 
-### 5.6 Redaction (review #11)
-`kgwbundle.UnreliableMessages` true puts the file's objects in `UnreliableMessages`. A branch that parses a message (KGWUI-013, 015) never decides from an unreliable message, and no comparison key or fact is derived from one. In this release both read "could not check" anyway (§7.2). The rule is still tested at the parser boundary, so it holds when they are promoted.
+### 5.6 Redaction
+`kgwbundle.UnreliableMessages` true puts the file's objects in `UnreliableMessages`. A branch that parses a message never decides from an unreliable one, and no comparison data or fact is derived from one. All message-parsing branches read "could not check" in this release; the rule is tested at the parser boundary so it holds when they are promoted.
+
+### 5.7 Ownership edges (review N2)
+The engine assigns objects to installs before any check runs (`pkg/engine/engine.go:370`, `pkg/install/assign.go`). Offline, each edge a decide-now branch relies on must be proven by these observations. Otherwise the branch reads "could not check" for that subject.
+
+| Edge | Proven when |
+|---|---|
+| Install exists | its controller Deployment is observed, not conflicted, and detected by a pack; `InstallsOmitted` is 0 and every install in `Scope.Installs` is detected; no other detected install has the same controller name |
+| GatewayClass → install | the GatewayClass is observed, not conflicted, and its `controllerName` is the install's |
+| Gateway → class | the Gateway is observed, not conflicted, and names an owned GatewayClass |
+| ListenerSet → Gateway | the ListenerSet is observed, not conflicted, and its parent Gateway is owned |
+| Route → parent (direct) | the route is observed, not conflicted, and the parentRef names an owned Gateway or ListenerSet |
+| Route → parent (delegation) | not proven in this release; routes reached only through delegation read "could not check" |
+| Namespace in discovery scope | mode `all`: every namespace is in scope. Mode `selectors`: the namespace's `namespace.yaml` is usable, not conflicted, and the selectors are not clipped. Modes `unknown` and `namespaces-unreadable`: not proven |
+| Observations joined in time | `End - Start` is at most the tolerance (30 s default), and every joined observation has a valid window inside `[Start, End]` (the route, the Service and its EndpointSlices for 023; the sample and its Gateway for 024) |
+
+An edge needs only the observations it names. List completeness matters only for "no such object" claims, such as clearing a finding whose subject is gone (§8.3).
 
 ## 6. Engine configuration
 
 ### 6.1 One run (D-153)
 - `Now` and a fixed clock at the manifest `End`. Fresh engine, one `Compute`; `Model.Next` and `Report.Next` are ignored.
-- The engine config comes from `setup.Build`'s wiring (`pkg/setup/setup.go:114`), with the discovery of §5.5 in place of the discovery client. If `setup.Build` needs clients it cannot get offline, the builder splits out a client-free part that both call; it never copies the wiring.
-- `engine.Config.Offline` is set, so `health.Evaluate` applies the matrix inside the engine, and the roll-up reads an install as `unknown` whenever any branch read "could not check" (review #5). In this release that is every install: offline, the best state is unknown; errors and warnings still show.
+- The engine config comes from `setup.Build`'s wiring (`pkg/setup/setup.go:114`), with the resolver and Catalog of §5.5 in place of the discovery client. If `setup.Build` needs clients it cannot get offline, the builder splits out a client-free part that both call; it never copies the wiring.
+- `engine.Config.Offline` is set. Inside `health.Evaluate`, after each check runs, the matrix rewrites every could-not-check branch and every unassessed subject before findings reach comparison or roll-up (§7.1). The roll-up reads an install as `unknown` whenever any branch reads "could not check", so no offline install is healthy.
 - The scope verifier is off.
 
-### 6.2 Controller metrics (review #6)
-KGWUI-024's withheld branch is the only decision that reads metrics in this release.
-- **Expected set.** The ready controller Pods of the install, from a complete Pods list, each joined to the manifest replica inventory by namespace, Pod and UID, with role `controller` and the install's owner.
-- **Usable value.** A Pod's `metrics.txt` with `ItemEvidence` usable, `UnreliableMessages` false, and the per-client family (`kgateway_xds_snapshot_perclient_withheld_clients`) present.
-- **Time.** Each read lies in `[Start, capturedAt]`. A missing `capturedAt`, or one before `Start` or after `End`, proves nothing. Two reads are within tolerance only if `End - Start` is at most the tolerance; §11 replaces this with read windows.
-- **Positive decides alone.** A usable value above 0 for a Gateway decides the error, even when other Pods have gaps.
-- **Negative needs everything.** "Not withheld" for a Gateway is assessed only when every expected Pod has a usable value within tolerance. Otherwise the subject is not assessed.
+### 6.2 Controller metrics: KGWUI-024 positive only (review N4)
+A withheld sample decides the error when all hold:
+1. **Source.** The Pod's `metrics.txt` has `ItemEvidence` usable and `UnreliableMessages` false. The Pod joins the replica inventory by namespace, Pod and UID, with role `controller` and the owner of a proven install (§5.7).
+2. **Sample.** `kgateway_xds_snapshot_perclient_withheld_clients{state="warm_withheld"}` above 0, with gateway namespace and name labels.
+3. **Attribution.** Those labels name a Gateway owned by the install (§5.7), and the Gateway's `creationTimestamp` is at or before `Start`. A Gateway created later may be a same-name replacement of the one the sample counted, so the sample is rejected.
+4. **Timing.** The item's `capturedAt` is inside `[Start, End]`, and `End - Start` is at most the tolerance.
+
+A sample that fails any rule is a coverage note; the branch reads "could not check" for that Gateway. **The negative ("not withheld") is never decided in this release.** Upstream deletes zero series, and the parser accepts any per-client family or `build_info` as presence (`pkg/ctrlmetrics/parse.go:178`), so a scrape without the series proves nothing. Positive samples from one Pod still decide while other Pods have gaps.
 
 ### 6.3 Not used offline
 Controller logs, proxy stats, config dumps, `clusters.txt`, `certs.json`, `server_info.json`, `cluster/version.json`. They appear in coverage as "not evaluated by this version".
@@ -217,68 +246,66 @@ Controller logs, proxy stats, config dumps, `clusters.txt`, `certs.json`, `serve
 ## 7. Offline rules (D-153, D-157)
 
 ### 7.1 Mechanism
-- Each registered check has a matrix entry per branch (§7.2): decide-now or could-not-check, with its prerequisite, positive evidence and unknown path. A test fails when a registered check, or a code it raises, has no entry.
-- Offline, a decide-now branch runs as live and, when its prerequisites hold for a subject, marks that subject **assessed** (code, branch, subject, meaning key). Only an assessed subject can clear a recorded finding (§8).
-- A could-not-check branch emits no finding and reads "could not check", with generic text (D-068).
+- Each registered check has a matrix entry per branch (§7.2). A test fails when a registered check, a branch or a code it raises has no entry.
+- **Fail closed per branch, before comparison and roll-up.** Offline, after a check runs, the matrix keeps only findings and OK results from decide-now branches whose prerequisites hold. Every other branch reads "could not check", even when the live code returned OK with no findings. Examples: `backend status` returns OK on an empty Backend set (`backend.go:43`); `status progress` returns OK when no 003 warning exists (`freshness.go:143`); a fresh `withheld config` state returns no release finding (`withheld.go:126`). None of these reads clean.
+- A decide-now branch marks the subjects it **assessed** (code, branch, subject, meaning key). Only an assessed subject can clear a recorded finding (§8). A positive in one branch carries no verdict for another.
 - A check without an entry, which includes every downstream check, reads "could not check".
-- A result that is pending or holds never reads clean.
 - A `NotCollected` input gives `AvailNotCollected`, not KGWUI-008.
 
 ### 7.2 Branch matrix
 
-Every registered check (`pkg/health/checks.go:27-30`), in run order. "Prerequisite" is what must hold for a subject to be assessed. "Positive evidence" decides a finding on its own.
+Every registered check (`pkg/health/checks.go:27-30`), in run order. Edges are from §5.7.
 
-| Check | Code · branch | Offline | Prerequisite | Positive evidence | Unknown path |
+| Check | Code · branch | Offline | Prerequisite for an assessed subject | Positive evidence | Promotion needs |
 |---|---|---|---|---|---|
-| cluster access | 008 · kind not readable | could not check | — | — | coverage notes show denied, failed and not collected inputs |
-| served kinds | 008 · kinds changed | could not check | needs a watched list and a later one | — | — |
-| controller scope | 008 · scope unreadable | could not check | — | — | promotable |
-| controller pods | 005 · not ready | **decide** | the controller Deployment usable; Pods complete in its namespace | Deployment and Pod status | Pods not complete: not assessed |
-| resource status | 002 · condition false | **decide** | the object present from usable evidence | a current `False` condition | — (a present object is its own subject) |
-| resource status | 014 · ref not permitted | **decide** | the object present | current `ResolvedRefs=False`, `RefNotPermitted` | — |
-| resource status | 017 · listener conflicted | **decide** | the Gateway or ListenerSet present | current `Conflicted=True` | — |
-| resource status | 013 · ref unresolved | could not check | the explanation reads the message and the Catalog | — | promotable with §5.5 and §5.6 |
-| resource status | 015 · rule replaced | could not check | parses the message (`pkg/health/own/rules.go:45`) | — | promotable with §5.6 |
-| resource status | 016 · target not found (status, 2.5) | could not check | rule-set selection needs the controller version | — | promotable |
-| resource status | 003 · not processed | could not check | grace (`checks.go:309`) | — | promotable as corroborated |
-| resource status | 011 · delegated, declared trigger | could not check | grace | — | promotable |
-| gateway proxies | 006 · not found, not ready; 010 | could not check | grace; Deployment and Pod domains | — | promotable |
-| xDS rejects | 001 | could not check | gauge join, restart hold (`xds.go:147`), growth | — | promotable |
-| watched namespaces | 004 | **decide** | every route kind complete and not filtered in the route's namespace; the run not bounded by `-n`; discovery mode not `unknown` or `namespaces-unreadable`; Namespaces complete | a route in an unwatched namespace targeting the install | otherwise not assessed |
-| gateway ownership | 009 | could not check | all GatewayClasses and installs | — | promotable |
-| scope matches controller | 007, 008 | could not check | persistence over two intervals | — | — |
-| backend status | 002 · Backend not accepted | could not check | returns OK on an empty Backend set (`backend.go:31`) | — | promotable |
-| restarts | 019 | could not check | instant branch promotable; growth needs history | — | — |
-| probes | 020 | could not check | Event deltas | — | — |
-| rollouts | 021 | **decide** | the Deployment present | `Progressing=False`, `ProgressDeadlineExceeded` | — |
-| version skew | 022 | could not check | rollout and settle suppression (`skew.go:85`) | — | promotable |
-| proxy stats | 025, 026 | could not check | 60 s hold; signal presence per Pod (`proxystats.go:63`) | — | promotable with an expected-Pod rule like §6.2 |
-| computed views | 012; 011 computed and orphan triggers; 016 computed (2.3, 2.4) | could not check | persistence and `Mature` (`delegation.go:66`, `computed.go:27`, `targets.go:90`) | — | — |
-| status progress | 018 | could not check | needs 003's held entries and 5 min (`freshness.go:142`) | — | promotable with a dependency rule (review #8) |
-| backend endpoints | 023 | **corroborated** | every route kind complete for the install; the Service and its EndpointSlices complete in the Service's namespace | a route with `ResolvedRefs=True` naming a Service port with 0 ready endpoints: corroborated, not established, with Service, port, ready and total endpoints, routes | a missing route list or Service domain: subject not assessed |
-| withheld config | 024 · withheld | **decide** | §6.2 expected set and tolerance | gauge above 0 (§6.2) | otherwise not assessed |
-| withheld config | 024 · released | could not check | counter growth (`withheld.go:126-137`) | — | — |
+| cluster access | 008 · kind not readable | could not check | — | — | coverage notes replace it |
+| served kinds | 008 · kinds changed | could not check | — | — | a watched list and a later one |
+| controller scope | 008 · scope unreadable | could not check | — | — | the captured discovery scope as input |
+| controller pods | 005 · not ready | **decide** | the install exists (edge); its Deployment not conflicted | `notReady` (`checks.go:227`): desired 0, or ready replicas below desired. Pods only add detail; incomplete Pods never block | — |
+| resource status | 002 · condition false (status) | could not check | — | — | assessment of the exact current block: the listener, route parent or policy ancestor entry, current for the object's generation, written by the install's controller, through the pack's policy predicates (`own/status.go:176`), with proven ownership |
+| resource status | 014 · ref not permitted | could not check | — | — | the same exact-block rule; the explanation's discovery facts (§5.5) |
+| resource status | 017 · listener conflicted | could not check | — | — | the exact current listener block; a ListenerSet's current top-level block; a complete peer population for clearing |
+| resource status | 013, 015, 016 (status), 003, 011 (declared) | could not check | — | — | message rules (§5.6), rule-set selection, grace |
+| gateway proxies | 006 · not found, not ready; 010 | could not check | — | — | grace; proxy Deployment per Gateway |
+| xDS rejects | 001 · gauge | could not check | — | — | a positive-only rule like §6.2; the restart hold (`xds.go:147`) |
+| xDS rejects | 008 · metrics unavailable or stale | could not check | — | — | coverage notes replace it (`xds.go:126-135`) |
+| watched namespaces | 004 | **decide** | the route → parent (direct) edge for the install's first named parent; the namespace edge for the route's namespace; the install exists; the time join | the route's namespace proven outside the install's discovery scope | delegation edges |
+| gateway ownership | 009 | could not check | — | — | every install and GatewayClass observed |
+| scope matches controller | 007, 008 | could not check | — | — | persistence |
+| backend status | 002 · Backend not accepted | could not check | — | — | the owned Backend population |
+| restarts | 019 | could not check | — | — | instant branch: last termination time |
+| probes | 020 | could not check | — | — | Event deltas |
+| rollouts | 021 · controller | **decide** | the install exists (edge); its Deployment not conflicted | the Progressing condition's reason is `ProgressDeadlineExceeded`, which the extractor reads as not progressing (`process/kube.go:130`), and the Deployment has at least one ready replica (`process.go:434`) | — |
+| rollouts | 021 · proxy | **decide** | the Gateway owned (edge); its proxy Deployment found by `process.ProxyDeployment` in a complete Deployments list of the Gateway's namespace, not conflicted | the same predicate on the proxy Deployment | — |
+| version skew | 022 | could not check | — | — | settle suppression (`skew.go:85`) |
+| proxy stats | 025, 026 | could not check | — | — | an expected-Pod rule; signal presence (`proxystats.go:63`) |
+| computed views | 012; 011 computed and orphan; 016 computed | could not check | — | — | persistence and `Mature` |
+| status progress | 018 | could not check | — | — | a numerator from eligible 003 candidates, a complete denominator, and 5 min |
+| backend endpoints | 023 | **corroborated** | route → parent (direct) edge to an owned parent with a current `ResolvedRefs=True` for the route's generation; a nonzero-weight core Service backendRef (`endpoints.go:227`); Services and EndpointSlices lists complete in the Service's namespace; the time join | the Service port, not `ExternalName`, has 0 ready endpoints: corroborated, not established, with Service, port, ready and total endpoints, routes. The evidence is captured before the live hold skips the finding (`endpoints.go:145`) | the 30 s hold |
+| withheld config | 024 · withheld | **decide, positive only** | §6.2 | §6.2 | a scrape proof of "no series" |
+| withheld config | 024 · released | could not check | — | — | counter growth |
 
-The builder confirms each row against the code; a change is a `decisions.md` entry. Promoting a branch later is additive: a new matrix row, its tests, and a release note.
+The builder confirms each row against the code; a change is a `decisions.md` entry. Promoting a branch is additive: a matrix row, its tests and a release note.
 
 ### 7.3 Convergence
 The result carries `Convergence: "unknown"` for every Gateway (E14).
 
 ## 8. Result and comparison (D-154)
 
-### 8.1 Comparison key (review #2)
-Finding IDs rank siblings, so an ID can move to another condition when a sibling clears (`pkg/health/identity.go:273`). Comparison uses a **comparison key** instead: install, code, branch, subject ref, and a meaning key, computed from the finding's own key before ranking. **Equality** is severity plus a reason token (the condition reason, the branch, or a fixed token). Facts such as counts are shown, not compared.
+### 8.1 Comparison data (reviews #2, N3, N7)
+Finding IDs rank siblings, so an ID can move to another finding when a sibling clears (`pkg/health/identity.go:273`). The producing branch sets `Finding.Compare` instead: the **comparison key** (install, code, branch, subject ref, meaning key) and the **reason token**, as explicit fields, never parsed from rendered text. **Equality** is severity plus reason token. Facts such as counts are shown, not compared (our call; §17 question 5).
 
-| Code | Subject | Meaning key | Reason token | Legacy report (no key) |
+| Code · branch | Subject | Meaning key | Reason token | Legacy report (no comparison data) |
 |---|---|---|---|---|
-| 002, 014 | the object | owner (listener, parent or ancestor) and condition type | condition reason | undecided |
-| 017 | Gateway or ListenerSet | listener name | condition reason | undecided |
-| 004 | the route | the targeted parent | fixed | undecided |
-| 005, 021 | the Deployment | — | fixed | match on code and resource |
+| 004 | the route | the install's first named parent | fixed | undecided |
+| 005 | the controller Deployment | — | `scaled-to-zero` or `not-ready` | match on code and resource |
+| 021 · controller | the controller Deployment | — | fixed | match on code and resource |
+| 021 · proxy | the Gateway (`process.go:79`) | — | fixed | match on code and resource |
 | 023 | the Service | port | fixed | undecided |
-| 024 | the Gateway | `withheld` or `released` | the branch | the branch from severity (withheld is error, released is warning) |
+| 024 · withheld | the Gateway | `withheld` | fixed | the branch from severity (error) |
+| 024 · released | the Gateway | `released` | fixed | the branch from severity (warning) |
 
-A recorded entry without enough identity to match one key is **undecided offline**, never cleared.
+A recorded entry without enough data to match one key is **undecided offline**, never cleared.
 
 ### 8.2 Types
 
@@ -315,10 +342,9 @@ type BranchOutcome struct {
 // Recorded is one capture-time finding. The caller decodes its own report.
 type Recorded struct {
 	Install, ID, Code string
-	Key               string // comparison key; empty in reports written before §11
+	Key, Reason       string // comparison data; empty in reports written before §11
 	Severity          health.Severity
 	Resource          *objects.Ref
-	Reason            string
 }
 
 type Difference struct {
@@ -332,32 +358,36 @@ type Difference struct {
 
 The assessed subjects stay unexported inside `Result`; only `Compare` reads them.
 
-### 8.3 Classes (review #1)
+### 8.3 Classes
 
 | Class | Rule |
 |---|---|
 | changed | the key matches a decided finding; severity or reason token differs |
-| cleared offline | the key is not among the decided findings, **and** its code, branch, subject and meaning were assessed in this run |
-| undecided offline | any other recorded entry: branch could not check, subject not assessed, key missing or ambiguous, or an `Unestablished` entry matches (then linked) |
+| cleared offline | the key is not among the decided findings, **and** its branch and subject were assessed in this run |
+| undecided offline | any other recorded entry: branch could not check, subject not assessed or conflicted, key missing or ambiguous, or an `Unestablished` entry matches (then linked) |
 | new offline | a decided finding whose key no recorded entry has |
 
-Clearing is per finding. A decided instant finding stays next to an undecided branch of the same check: a recorded 024 `withheld` can clear while a recorded 024 `released` stays undecided.
+Clearing rules per branch:
+- **005, 021:** the subject is assessed when its prerequisites hold; the predicate being false clears it. The acceptance case for "cleared offline" is 005.
+- **004 (first matching parent):** the live assignment emits only the install's first named parent (`pkg/install/assign.go:219-235`). A recorded `(route, P)` that is no longer emitted clears only with proof that `P` no longer qualifies: the route is observed and no longer names `P`, or the route's namespace is proven inside the discovery scope (§5.7). If the route now emits another parent first, `P` may still qualify, so the entry is undecided. An absent route clears only when its kind's list is complete in its namespace.
+- **023:** clears only when the Service is observed and its EndpointSlices, complete in its namespace, show a ready endpoint for the port, within the time join. A missing route list never clears.
+- **024 withheld:** never cleared in this release, because the negative is not decided. **024 released:** always undecided.
 
 ## 9. Version
 `Version()` reads the build info: the main module's version when the binary is Snellius, else the `github.com/DuncanDoyle/snellius` dependency's version, else `version.Version`, else `unknown`.
 
-## 10. Plain objects and facts (kgwctl Phase 5)
-`offline.Input` takes objects and list outcomes directly. A live baseline does not come from `cache.ListOnce`, whose snapshot holds transformed facts (review #9). The caller lists the raw objects itself, states each list's outcome, and replaces the objects its overlay changes. A test builds a baseline from plain lists, overlays one changed route, and runs.
+## 10. Plain observations (kgwctl Phase 5)
+`offline.Input` takes observations and list outcomes directly. A live baseline does not come from `cache.ListOnce`, whose snapshot holds transformed facts. The caller lists the raw objects itself, gives each list an ID and outcome, and replaces the observations its overlay changes, with the overlay as their source. A test builds a baseline from plain lists, overlays one changed route, and runs.
 
 ## 11. Writer accounting: a cross-repo request to propose (D-155)
 
 Not filed. After approval, one `cross-repo` issue to kgwctl naming E16. All fields are additive to format 1.
-1. **List outcomes.** `Manifest.Lists []ListOutcome`, frozen at seal and kept when the manifest is bounded, with a `listsOmitted` counter. Each entry: `domain`, `kind`, `namespace`, `status` (`complete`, `filtered`, `incomplete`, `denied`, `failed`, `not-attempted`), `listed`, `written`, `excluded` per reason, and `observed {start, end}`.
+1. **List outcomes.** `Manifest.Lists []ListOutcome`, frozen at seal and kept when the manifest is bounded, with a `listsOmitted` counter. Each entry: `id`, `domain`, `kind`, `namespace`, `status` (`complete`, `filtered`, `incomplete`, `denied`, `failed`, `not-attempted`), `listed`, `written`, `excluded` per reason, and `observed {start, end}`. Each item records the list ID it belongs to.
 2. **Read windows.** `Item.Observed {start, end}`: when the read was sent and answered.
-3. **Comparison keys.** The check report records each finding's `compareKey` (§8.1), from `health.Finding.CompareKey`.
-4. **Recorded findings typed.** `DecodeCheckFindings(b)` in kgwbundle: install, ID, key, code, severity, resource, reason token.
+3. **Comparison data.** The check report records, per finding, `compare: {key, reason}` from `health.Finding.Compare`, so the reason token is a field, not text.
+4. **Recorded findings typed.** `DecodeCheckFindings(b)` in kgwbundle: install, ID, code, severity, resource, key, reason.
 
-Snellius maps them onto `offline.List` (state and `Observed`) and `PodText.Observed`, so the tagged input needs no new shape. Bundles without them keep §5.3 and §6.2.
+Snellius maps them onto `List`, `Observation.List`, `Observation.Observed` and `PodText.Observed`, so the tagged input needs no new shape. Bundles without them keep §5.3 and §6.2.
 
 ## 12. snellius#79 (D-156)
 
@@ -365,42 +395,43 @@ Snellius maps them onto `offline.List` (state and `Observed`) and `PodText.Obser
 
 **Fix.** Observe each informer's access once per walk. Derive the kind's `Access` and `Synced` from those observed values, for served kinds, Pods and Deployments. `Synced` comes from each required informer's own observed state, not from the aggregate, which can hide one.
 
-**Observable result.** A snapshot with `Synced == true` never has a required informer that was loading in the same walk. Tests (review #13): an informer whose `HasSynced` flips between calls; a scoped or multi-selector input with one denied informer and one loading; list mode with a failed required informer; `Snapshot` and `Fingerprint` each checked on their own walk.
+**Observable result.** A snapshot with `Synced == true` never has a required informer that was loading in the same walk. Tests: an informer whose `HasSynced` flips between calls; a scoped or multi-selector input with one denied informer and one loading; list mode with a failed required informer; `Snapshot` and `Fingerprint` each checked on their own walk.
 
 ## 13. Testing
 
-### 13.1 Conformance fixtures (kgwbundle `v0.2.1`)
-Expectations are written by hand from this design.
+### 13.1 Conformance fixtures: coverage only (kgwbundle `v0.2.1`)
+These assert coverage only: observations, provenance, conflicts, list states, discovery and notes. Decisions are asserted in §13.2, in the plan steps that own them (review N8).
 
-| Fixture | Expected Snellius outcome |
+| Fixture | Expected coverage |
 |---|---|
-| `writer/clean` | workloads complete in `default` and `kgateway-system`; Gateway, GatewayClass, HTTPRoute complete; other served kinds `NotCollected`; 005 and 021 decide; 004 not assessed while any route kind is `NotCollected`; install state unknown |
-| `writer/no-endpoints`, `rejected-listener`, `listener-*`, `dump-*`, `dropped-oversize-dump`, `truncated-ok-log` | same as `clean` |
-| `writer/cut-manifest`, `bounded-manifest`, `reader/refused-members`, `reader/outside-bound-cut` | not whole: no resource kind complete; 004 and 023 not assessed; objects still present |
-| `writer/outside-bound` | the controller, its Pods and the `kgateway-system` Gateway are in the snapshot; proxy Pods complete and empty only in `default`; `backend` outside coverage; 004 could not check (bounded); 023 does not assess the `backend` Service |
-| `writer/partial-discovery` | the `resources` record failed: no resource kind complete; `batch/v1` unknown |
+| `writer/clean` | workloads complete in `default` and `kgateway-system`; Gateway, GatewayClass, HTTPRoute complete; other served kinds `NotCollected`; the controller Deployment and the GatewayClass observed twice, one object |
+| `writer/no-endpoints`, `rejected-listener`, `listener-*`, `dump-*`, `dropped-oversize-dump`, `truncated-ok-log` | same as `clean`, plus notes for the inputs not evaluated |
+| `writer/cut-manifest`, `bounded-manifest`, `reader/refused-members`, `reader/outside-bound-cut` | not whole: no resource kind complete; observations still present |
+| `writer/outside-bound` | the controller, its Pods and the `kgateway-system` Gateway observed; proxy Pods complete and empty only in `default`; `backend` outside coverage |
+| `writer/partial-discovery` | no resource kind complete; `batch/v1` unknown in the resolver and the Catalog |
 | `writer/proxy-inventory-failed` | proxy Pods failed |
 | `writer/proxy-list-empty` | proxy Pods complete and empty |
-| `writer/reader-role-only` | denied captures in coverage; the 024 negative assessed only if every expected controller Pod's metrics are usable |
+| `writer/reader-role-only` | denied captures as notes |
 | `writer/identity-changed` | the changed Pod's text items unusable |
-| `writer/v0.1.1` | format 0: missing inputs `NotCollected`; all discovery unknown; 004 and 023 not assessed |
-| `payload/yaml-aliases` | `ok.yaml` HTTPRoute in the snapshot; HTTPRoute not complete (`Undecodable`) |
-| `payload/deep-json` | `cluster/version.json` is not evaluated, so no input changes; `ok.yaml` in the snapshot |
+| `writer/v0.1.1` | format 0: missing inputs `NotCollected`; the Catalog knows no group |
+| `payload/yaml-aliases` | `ok.yaml` HTTPRoute observed; HTTPRoute not complete (`Undecodable`) |
+| `payload/deep-json` | `cluster/version.json` not evaluated, so no input changes; `ok.yaml` observed |
 | `hostile/*` | `kgwbundle.Read` refuses each; pins the module version |
 
-Built cases (review #4): one omitted workload namespace; one missing proxy replica record behind a nonzero `replicas`; one unlisted resource member.
+Built cases: one omitted workload namespace; one missing proxy replica record behind a nonzero `replicas`; one unlisted resource member; a workload list with a duplicate UID; a controller Deployment whose `install/` and `workloads/` copies differ (conflicted); a Deployment only in `install/` for a namespace whose `workloads/` list is complete (conflicted, list no longer complete for absence).
 
-### 13.2 Engine-level tests (plain inputs)
-- Matrix: every registered check and every code it raises has an entry; every could-not-check branch emits no finding offline.
-- 024 both directions: recorded `withheld`, gauge 0 on every expected Pod → cleared; recorded `withheld`, one expected Pod without a scrape → undecided; recorded `released` → undecided while `withheld` decides; gauge above 0 next to a gap → decided error.
-- 023: recorded 023 with a route list `NotCollected` → undecided, not cleared; 0 ready endpoints with complete inputs → `Unestablished` with counts, linked.
-- 004: undecided when routes are filtered, a route list is `NotCollected`, `-n` bounded the run, or discovery mode is unknown; decides otherwise.
-- Comparison identity: two 002 conditions on one Gateway, the first clears → the second unchanged, the first cleared; a legacy recorded 002 → undecided.
-- Metrics (review #6): two ready controller replicas with one missing scrape; a missing or reversed capture time; a stats file without `connected_state` keeps 026 could not check.
-- One assessment: no offline install reads `Healthy`; the result exposes no raw model.
-- Redaction at the parser boundary: an unreliable 015 message yields no decided 015 and no key from the message.
-- Overlay (§10); a downstream check with a `Hold` reads could not check.
-- Clock: two runs on the same input give equal results.
+### 13.2 Decision tests
+- Matrix: every registered check, branch and code has an entry. Offline, `backend status`, `status progress` and the 024 release branch read could not check, not OK.
+- 005: not ready and scaled to zero decide; a recorded 005 on a now-ready Deployment clears (the "cleared offline" acceptance case); incomplete Pods do not block; a conflicted Deployment reads could not check; `writer/clean` decides 005.
+- 021: controller and proxy cases; zero ready replicas give no finding; the proxy case keys on the Gateway; a Deployments list not complete in the Gateway's namespace leaves the proxy case undecided.
+- 004: decides for a route in a namespace proven outside a selector scope; undecided for modes `unknown` and `namespaces-unreadable`, a missing or conflicted `namespace.yaml`, a delegated route, an unowned parent; a recorded `(route, P)` stays undecided when the route now emits another parent first; clears when the route no longer names `P`; `writer/outside-bound` leaves `backend` routes undecided.
+- 023: corroborated with counts and linked to a recorded 023; a recorded 023 with a route list `NotCollected` stays undecided; clears on a ready endpoint; a span above the tolerance gives could not check.
+- 024: a valid sample decides the error next to a gap on another Pod; a sample for a Gateway created after `Start` is rejected; a missing or out-of-range `capturedAt` is rejected; a recorded `withheld` with no sample stays undecided; a recorded `released` stays undecided.
+- Comparison: the reason token comes from `Finding.Compare`, never from the message; legacy entries per §8.1.
+- Discovery: a group version that answers without the resource falls back to the next version; lower-version objects stay visible when the preferred version is unknown; an unknown group gives no "kind not served" explanation.
+- One assessment: no offline install reads `Healthy`; nothing exported carries a raw model.
+- Redaction at the parser boundary: an unreliable KGWUI-015 message yields no comparison data or fact from the message.
+- Overlay (§10); a downstream check with a `Hold` reads could not check; two runs on the same input are equal.
 - Assembly against the informer path: the same objects give equal facts and `Source` fingerprint.
 - Boundary: only `frombundle` imports kgwbundle; `pkg/offline` imports no client-go client package.
 - #79 (§12).
@@ -409,7 +440,7 @@ Built cases (review #4): one omitted workload namespace; one missing proxy repli
 
 **Tag:** `v0.10.0`, the next minor after `v0.9.3`, because it adds exported API. It ships before Phase 9: it is small, kgwctl 4c.4 waits on it, and Phase 9 is not approved. Phase 9 then ships as `v0.11.0`.
 
-**Contract, additive within `v0.x` minors:** `pkg/offline` (`Input` and its data types, `Options`, `Run`, `Result`, `Compare`, `Recorded`, `Difference`, the four classes, `Version`, `DefaultTolerance`), `pkg/offline/frombundle.Input` on kgwbundle `v0.2.1`, the comparison key of §8.1, and the semantics of §5–§8. Promoting a branch to decide-now is additive. Narrowing what decides, or changing a key, is a `decisions.md` entry and a release note.
+**Contract, additive within `v0.x` minors:** `pkg/offline` (`Input` and its data types, `Options`, `Run`, `Result`, `Compare`, `Recorded`, `Difference`, the four classes, `Version`, `DefaultTolerance`), `pkg/offline/frombundle.Input` on kgwbundle `v0.2.1`, the comparison data of §8.1, and the semantics of §5–§8. Promoting a branch to decide-now is additive. Narrowing what decides, or changing comparison data, is a `decisions.md` entry and a release note.
 
 **Release gate.** See the plan: the review covers `v0.9.3..candidate`, a clean-module consumer test runs before freeze, and tag-triggered workflows are checked after the tag.
 
@@ -418,26 +449,27 @@ Built cases (review #4): one omitted workload namespace; one missing proxy repli
 | # | Decision | Marker |
 |---|---|---|
 | D-150 | Library-only minor `v0.10.0` for E16, before Phase 9 | (our call; owner 2026-11-29 for the library-only minor) |
-| D-151 | Shared transforms in `internal/cachefacts`; offline assembly private in `pkg/offline`; `frombundle` the only kgwbundle importer | (our call; review #9) |
-| D-152 | Positive evidence kept; absence only from proven-complete listing domains; three domains apart; strict whole-manifest rule; client-free discovery | (our call; reviews #3, #4, #10, #11) |
-| D-153 | One run at the capture end; offline mode through engine evaluation; one assessment, never healthy | (owner input 2 on snellius#74; review #5) |
-| D-154 | Comparison per finding on a comparison key; clearing needs an affirmative assessment | (owner input 1 on snellius#74; reviews #1, #2) |
-| D-155 | Join tolerance from the capture span; the expected-Pod rule; writer accounting proposed | (our call; reviews #6, #10) |
+| D-151 | Shared transforms in `internal/cachefacts`; offline assembly private; `frombundle` the only kgwbundle importer | (our call; review #9) |
+| D-152 | Positive evidence with provenance; absence only from proven-complete listing domains; conflicts close branches; client-free resolver and Catalog; ownership edges | (our call; reviews #3, #4, #10, #11, N2, N5, N6) |
+| D-153 | One run at the capture end; offline mode through engine evaluation; fail closed per branch before comparison and roll-up; never healthy | (owner input 2 on snellius#74; reviews #5, r2 partial items) |
+| D-154 | Comparison per finding on explicit comparison data; clearing needs an affirmative assessment of the same branch and subject | (owner input 1 on snellius#74; reviews #1, #2, N3, N7) |
+| D-155 | Join tolerance from the capture span; KGWUI-024 positive only, with timing and attribution; writer accounting proposed | (our call; reviews #6, #10, N4) |
 | D-156 | `walk` observes each informer's access once | (kgwctl request; review #13) |
-| D-157 | `v0.10.0` decides only the branches the matrix proves; the rest read could not check | (parent ruling, 2026-12-04) |
+| D-157 | `v0.10.0` decides only 004, 023 (corroborated), 024 positive, 005 and 021; the rest read could not check | (parent ruling, 2026-12-04, amended after the r2 re-review) |
 
 ## 16. Risks
 
 | Risk | Mitigation |
 |---|---|
-| `v0.2.1` bundles decide little | by design (D-157); §11 lifts the main limit at the source |
-| kgwctl's v0.2.0 reports carry no comparison keys | legacy rules in §8.1; everything else undecided, never cleared |
-| A new check forgets offline mode | no entry reads could not check; the matrix test fails |
+| `v0.2.1` bundles decide little | by design (D-157); §11 lifts the main limits at the source |
+| kgwctl's v0.2.0 reports carry no comparison data | legacy rules in §8.1; everything else undecided, never cleared |
+| A new check or branch forgets offline mode | no entry reads could not check; the matrix test fails |
 | Live behaviour changes by accident | offline paths run only with `Offline` set; the transform move keeps the existing cache tests unchanged |
 
 ## 17. Open questions for the owner
 
-1. **Empty kinds in `v0.2.1` bundles.** A served kind with no objects reads not collected, so KGWUI-004 and 023 are often not assessed until kgwctl records list outcomes. The alternative treats a served registry kind as complete and empty when the `resources` collector is `ok`. That relies on writer behaviour the bundle does not record. Recommendation: keep the strict rule.
+1. **Empty kinds in `v0.2.1` bundles.** A served kind with no objects reads not collected. In r3 that mostly limits clearing: a recorded 004 whose route is gone stays undecided. The alternative treats a served registry kind as complete and empty when the `resources` collector is `ok`. That relies on writer behaviour the bundle does not record. Recommendation: keep the strict rule.
 2. **Tag order.** `v0.10.0` for this release; Phase 9 moves to `v0.11.0`. Confirm.
-3. **Join tolerance.** 30 s; a longer capture leaves KGWUI-024's negative undecided. Confirm, or set another default.
-4. **The cross-repo request (§11).** It now also asks kgwctl to record comparison keys in its check report. May it go to kgwctl as one issue after approval?
+3. **Join tolerance.** 30 s. A longer capture leaves KGWUI-004, 023 and 024 undecided where they need the time join. Confirm, or set another default.
+4. **The cross-repo request (§11).** List outcomes with list IDs, read windows, comparison data in kgwctl's check report, and typed recorded findings. May it go to kgwctl as one issue after approval?
+5. **Equality ignores facts.** `changed` compares severity and the reason token, not counts such as the number of withheld clients (§8.1). kgwctl's §7 says "a different result". Confirm that facts are shown but not compared.

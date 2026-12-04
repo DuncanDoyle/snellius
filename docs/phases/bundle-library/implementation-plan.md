@@ -1,6 +1,6 @@
 # Bundle library (E16): Implementation plan
 
-**Design:** `design.md` (this directory), r2. Read it first; §4 (API), §5 (coverage), §7 (branch matrix) and §8 (comparison) are binding.
+**Design:** `design.md` (this directory), r3. Read it first; §4 (API), §5 (coverage, conflicts, ownership edges), §6.2 (KGWUI-024), §7 (branch matrix) and §8 (comparison) are binding.
 **Base:** `91e7d1c`
 **Ships as:** `v0.10.0`, through the release gate after the phase review (design §14). Previous tag: `v0.9.3`.
 **Sub-phases:** none planned. Each step is one reviewable PR into the phase branch `duncandoyle/bundleLibrary`, which merges into main after the phase review. An accepted architecture finding that changes the design becomes a planned sub-phase with an amended `decisions.md` entry and owner approval, never a fix inside a step.
@@ -24,23 +24,24 @@ Estimates are lines of Go including tests.
 |---|---|---|---|---|
 | 1 | snellius#79 (design §12) | `pkg/cache`: flipping `HasSynced`; scoped or multi-selector with one denied and one loading informer; list mode with a failed required informer; `Snapshot` and `Fingerprint` separately | each test fails before the fix and passes after | ~150 |
 | 2 | Move the snapshot transforms into `internal/cachefacts`; `pkg/cache` uses them; `Access.NotCollected`, `ModeOffline`, `AvailNotCollected` | existing cache tests unchanged; byte-equal snapshots and fingerprints before and after the move | no behaviour change; bench within its budgets | ~300, mostly moved |
-| 3 | **Vertical slice.** `pkg/offline` with `Input`, `Run` (assembly, fixed clock, one `Compute`, `engine.Config.Offline`), the matrix mechanism with every check could-not-check except 021, `Result`, `Compare` with the comparison key for 021, and `frombundle` for workloads only, run on `writer/clean` | one test from the pinned fixture to a `Difference`: 021 decides, every other branch could not check, install state unknown, never healthy; the matrix test lists every registered check | the slice runs end to end; the API shape is reviewed before more branches land | ~600 |
-| 4 | Coverage in `frombundle`: whole manifest, the three domains, the `v0.2.1` completeness rules, proxy inventory reconciliation, client-free discovery, format 0, redaction marks (design §5) | every fixture in kgwbundle `testdata/conformance`, located with `go list -m`, with design §13.1's expectations; the three built cases (omitted workload namespace, missing proxy record, unlisted resource member) | every fixture class asserted; `go mod tidy` adds only kgwbundle and its YAML module | ~700 |
-| 5 | Decide-now status branches: 002 (resource status), 014, 017, 005; their comparison keys | per-branch tests on plain inputs; two 002 conditions on one Gateway, one clears; legacy recorded 002 is undecided | matrix rows match the code | ~400 |
-| 6 | KGWUI-004 and KGWUI-023 (corroborated) with assessed subjects | 004's four undecided cases and one decided case; 023 corroborated with counts; recorded 023 with a route list not collected stays undecided; `writer/outside-bound` end to end per design §13.1 | kgwctl 4c.4 acceptance cases for 004 and 023 pass | ~500 |
-| 7 | KGWUI-024 withheld branch with the expected-Pod rule (design §6.2); released branch could not check | 024 in both directions; two replicas with one missing scrape; missing or reversed capture time; positive next to a gap; span above tolerance | kgwctl 4c.4 acceptance case for 024 passes | ~400 |
-| 8 | Remaining tests and docs: redaction at the parser boundary (015), overlay test (design §10), downstream check with a `Hold`, two runs equal; README "Offline runs (library)" with a runnable `Example`; `docs/findings.md` offline line per code; `docs/documentation-notes.md` | the `Example` test runs the README code | docs match the code | ~300 |
+| 3 | **Vertical slice.** `pkg/offline` with `Input` (observations with provenance), `Run` (assembly, fixed clock, one `Compute`, `engine.Config.Offline`), the matrix with fail-closed per branch and every branch could not check except 005, `Result`, `Compare` with 005's comparison data, and `frombundle` for workloads only, run on `writer/clean` | from the pinned fixture to a `Difference`: 005 decides; a recorded 005 on a ready Deployment clears; `backend status` and `status progress` read could not check; install state unknown; the matrix test lists every registered check and branch | the slice runs end to end; the API shape is reviewed before more branches land | ~650 |
+| 4 | Coverage in `frombundle` and assembly: whole manifest, the three domains, the `v0.2.1` completeness rules with workload identity and duplicates, provenance and conflicts, proxy inventory reconciliation, the client-free resolver and Catalog, format 0, redaction marks (design §5.1–§5.6) | **coverage only** (design §13.1): every fixture in kgwbundle `testdata/conformance`, located with `go list -m`, and the six built cases. No decision is asserted here | every fixture class asserted; `go mod tidy` adds only kgwbundle and its YAML module | ~800 |
+| 5 | KGWUI-021 (controller and proxy) with its live guards and comparison data; the ownership edges of design §5.7 | the 021 cases of design §13.2; a conflicted Deployment reads could not check | 021 decisions pass on plain inputs and on `writer/clean` | ~350 |
+| 6 | KGWUI-004 and KGWUI-023 (corroborated) with assessed subjects, the time join, and the 004 first-parent clearing rule | the 004 and 023 cases of design §13.2, including `writer/outside-bound` end to end | kgwctl 4c.4 acceptance cases for 004 and 023 pass | ~550 |
+| 7 | KGWUI-024 positive (design §6.2); negative and released branch could not check | the 024 cases of design §13.2 | kgwctl 4c.4 acceptance case for 024 passes | ~300 |
+| 8 | Remaining tests and docs: redaction at the parser boundary (015), discovery fallback, overlay test (design §10), downstream check with a `Hold`, two runs equal; README "Offline runs (library)" with a runnable `Example`; `docs/findings.md` offline line per code; `docs/documentation-notes.md` | the `Example` test runs the README code | docs match the code | ~300 |
 
-Order: 1 and 2 are independent; 3 needs 2; 4–7 need 3 and can land in any order; 8 is last.
+Order: 1 and 2 are independent. 3 needs 2. 4 needs 3. 5 needs 4, because the ownership edges read step 4's provenance and lists. 6 and 7 need 5 and can land in either order. 8 is last. Each step asserts only the decisions it adds; fixture decision checks live in the step that owns the branch.
 
 ## Review Focus
 
-1. A recorded finding clears only when the recompute assessed the same branch and subject with complete inputs (024 both directions, 023 with a missing route list).
-2. Comparison keys survive a sibling clearing; a recorded entry without a key is undecided.
-3. `writer/outside-bound`: the controller and the `kgateway-system` Gateway survive; proxy Pods complete only in `default`; 004 could not check.
-4. No offline install reads healthy, and nothing exported carries a second assessment.
-5. A downstream check, or any branch not in the decide-now list, reads could not check.
-6. A live run after this release: unchanged results and wire shapes.
+1. A recorded finding clears only when the recompute assessed the same branch and subject with proven edges (005 clears; 024 never clears; 023 with a missing route list stays undecided; 004 when another parent now comes first stays undecided).
+2. Comparison data is explicit (`Finding.Compare`), never parsed from text; a recorded entry without it is undecided except where design §8.1 allows a legacy match.
+3. `writer/outside-bound`: the controller and the `kgateway-system` Gateway survive; proxy Pods complete only in `default`; `backend` routes undecided.
+4. Conflicting observations (`install/` against `workloads/`) close the branches they touch.
+5. No offline install reads healthy, and nothing exported carries a second assessment.
+6. A downstream check, or any branch not in the decide-now list, reads could not check, even where live code returns OK with no findings.
+7. A live run after this release: unchanged results and wire shapes.
 
 ## Phase review and release
 
