@@ -6,13 +6,14 @@ Base: 91e7d1c
 Author: anthropic (claude-opus-5-5) wrote the design and plan; the code author is recorded when implementation starts
 Advisory: none
 Docs: docs/phases/bundle-library/
-Status: design and plan r4 on branch `duncandoyle/bundleLibrary` (D-150 … D-157, proposed). Reviews: reviews/design-codex.md (r1), design-codex-r2.md (r2), design-codex-r3.md (r3). r4 follows the parent's recommendation in D-157: the framework plus KGWUI-005 and the controller case of 021. The owner decides that scope (design §17 question 1); it changes kgwctl 4c.4 acceptance. No code before approval. Phase 9's design is pending owner approval on its own branch (`duncandoyle/phase9Design`, `6bdfd5d`; D-139 … D-147, edge E17); this file tracks the bundle library until that branch merges.
+Status: design and plan r5 on branch `duncandoyle/bundleLibrary` (D-150 … D-157, proposed). Reviews: reviews/design-codex.md (r1), design-codex-r2.md (r2), design-codex-r3.md (r3), design-codex-r4.md (r4, keeps option A; five fixes taken in r5). r4 and r5 follow the parent's recommendation in D-157: the framework plus KGWUI-005 and the controller case of 021. The owner decides that scope (design §17 question 1); it changes kgwctl 4c.4 acceptance. No code before approval. Phase 9's design is pending owner approval on its own branch (`duncandoyle/phase9Design`, `6bdfd5d`; D-139 … D-147, edge E17); this file tracks the bundle library until that branch merges.
 
 ### Queue
 - [x] Q0a cross-model design review (reviews/design-codex.md): 13 findings accepted; r2 written
 - [x] Q0b re-review (reviews/design-codex-r2.md): N1–N8 accepted; r3 written
 - [x] Q0c r3 review (reviews/design-codex-r3.md): scope narrowed per the parent's recommendation; r4 written
-- [ ] Q0 owner decision on scope and approval of design r4 and plan (design §17, four questions) ← CURRENT
+- [x] Q0d r4 review (reviews/design-codex-r4.md): five findings accepted; r5 written
+- [ ] Q0 owner decision on scope and approval of design r5 and plan (design §17, four questions) ← CURRENT
 - [ ] Q1 (step 1) snellius#79: `walk` observes each informer's access once (D-156)
 - [ ] Q2 (step 2) transforms to `internal/cachefacts`; `Access.NotCollected`, `ModeOffline`, `AvailNotCollected`
 - [ ] Q3 (step 3) vertical slice with KGWUI-005, including the `install/` against `workloads/` conflict rule
