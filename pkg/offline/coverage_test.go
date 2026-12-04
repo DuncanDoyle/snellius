@@ -135,7 +135,8 @@ func TestCompleteDiscoveryForPackKinds(t *testing.T) {
 	}
 }
 
-// Service and EndpointSlice facts through assembly equal the list path's for the same objects.
+// Assembly against the informer path (design §13.2): for the same objects, the
+// Service, EndpointSlice and Namespace facts and their Source fingerprint equal the list path's.
 func TestServiceFactsMatchTheListPath(t *testing.T) {
 	svc := &corev1.Service{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Service"},
 		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "web", UID: "s1", ResourceVersion: "3"},
@@ -146,20 +147,26 @@ func TestServiceFactsMatchTheListPath(t *testing.T) {
 		ObjectMeta:  metav1.ObjectMeta{Namespace: "default", Name: "web-abc", UID: "e1", ResourceVersion: "4", Labels: map[string]string{discoveryv1.LabelServiceName: "web"}},
 		AddressType: discoveryv1.AddressTypeIPv4,
 		Endpoints:   []discoveryv1.Endpoint{{Addresses: []string{"10.0.0.1"}, Conditions: discoveryv1.EndpointConditions{Ready: &ready}}}}
-	dyn, kube := testutil.Clients(t, svc, es)
+	ns := &corev1.Namespace{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Namespace"},
+		ObjectMeta: metav1.ObjectMeta{Name: "default", UID: "n1", ResourceVersion: "5", Labels: map[string]string{"team": "web"}}}
+	dyn, kube := testutil.Clients(t, svc, es, ns)
 	live, err := cache.ListOnce(context.Background(), cache.Config{Dynamic: dyn, Kube: kube, Served: testutil.ServedUpstream(), Endpoints: true})
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Each object in a complete cluster-wide list, as a whole capture of each kind.
+	kindOf := map[string]objects.GroupKind{"svc": cache.ServicesKind, "eps": cache.EndpointSlicesKind, "ns": namespaceKind}
 	var obs []Observation
-	for _, o := range []runtime.Object{svc, es} {
+	var lists []List
+	for id, o := range map[string]runtime.Object{"svc": svc, "eps": es, "ns": ns} {
 		m, err := runtime.DefaultUnstructuredConverter.ToUnstructured(o)
 		if err != nil {
 			t.Fatal(err)
 		}
-		obs = append(obs, Observation{Object: &unstructured.Unstructured{Object: m}, Source: "get"})
+		obs = append(obs, Observation{Object: &unstructured.Unstructured{Object: m}, Source: id, List: id})
+		lists = append(lists, List{ID: id, Kind: kindOf[id], State: Complete})
 	}
-	a, err := assemble(Input{End: end, Observations: obs}, nil, nil, nil, nil, nil)
+	a, err := assemble(Input{End: end, Observations: obs, Lists: lists}, nil, nil, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,6 +175,19 @@ func TestServiceFactsMatchTheListPath(t *testing.T) {
 	}
 	if len(live.EndpointSlices) != 1 || !reflect.DeepEqual(a.snap.EndpointSlices, live.EndpointSlices) {
 		t.Errorf("slices %+v; want %+v", a.snap.EndpointSlices, live.EndpointSlices)
+	}
+	if len(live.Namespaces) != 1 || !reflect.DeepEqual(a.snap.Namespaces, live.Namespaces) {
+		t.Errorf("namespaces %+v; want %+v", a.snap.Namespaces, live.Namespaces)
+	}
+	// The Source fingerprint agrees per kind: object prints and access.
+	for _, gvr := range []schema.GroupVersionResource{cache.ServicesGVR, cache.EndpointSlicesGVR, cache.NamespacesGVR} {
+		k := gvr.String()
+		if got, want := a.snap.Source.Kinds[k], live.Source.Kinds[k]; got != want || want.Count != 1 {
+			t.Errorf("%s print %+v; want %+v", k, got, want)
+		}
+		if got, want := a.snap.Source.Access[k], live.Source.Access[k]; got != want || !want.OK {
+			t.Errorf("%s access %+v; want %+v", k, got, want)
+		}
 	}
 }
 
