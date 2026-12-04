@@ -89,10 +89,12 @@ type List struct {
 type Window struct{ Start, End time.Time }
 
 // Discovery is what the API server served, per group version. A group version
-// it does not hold is unknown.
+// it does not hold is unknown, or absent when Complete.
 type Discovery struct {
 	// GroupVersions are keyed "group/version", or "version" for the core group.
 	GroupVersions map[string]GroupVersion
+	// Complete means discovery listed every served group version, so one it omits is absent.
+	Complete bool
 }
 
 // GroupVersion is discovery's answer for one group version.

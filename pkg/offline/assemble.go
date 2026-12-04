@@ -341,7 +341,10 @@ func resolve(d Discovery, descs []kinds.Descriptor, obs []Observation) ([]kinds.
 	for _, desc := range kinds.Dedupe(descs) {
 		gk := objects.GroupKind{Group: desc.Group, Kind: desc.Kind}
 		for _, v := range desc.Versions {
-			gv := d.GroupVersions[schema.GroupVersion{Group: desc.Group, Version: v}.String()]
+			gv, held := d.GroupVersions[schema.GroupVersion{Group: desc.Group, Version: v}.String()]
+			if !held && d.Complete {
+				gv.State = GroupVersionAbsent
+			}
 			if gv.State == GroupVersionServed && slices.ContainsFunc(gv.Resources, func(r Resource) bool { return r.Name == desc.Resource }) {
 				served = append(served, kinds.Served{Descriptor: desc, Version: v})
 				break

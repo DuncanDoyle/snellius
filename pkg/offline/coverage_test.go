@@ -99,6 +99,34 @@ func TestResolverAndCatalog(t *testing.T) {
 	}
 }
 
+// A complete discovery answers alike for every descriptor: an omitted group
+// version is absent, a named failure stays unknown (step 4 review #6).
+func TestCompleteDiscoveryForPackKinds(t *testing.T) {
+	descs := []kinds.Descriptor{
+		{Group: "pack.example", Kind: "Widget", Resource: "widgets", Versions: []string{"v2", "v1"}, Namespaced: true},
+		{Group: "other.example", Kind: "Gadget", Resource: "gadgets", Versions: []string{"v1"}, Namespaced: true},
+		{Group: "failed.example", Kind: "Gizmo", Resource: "gizmos", Versions: []string{"v1"}, Namespaced: true},
+	}
+	d := Discovery{Complete: true, GroupVersions: map[string]GroupVersion{
+		"pack.example/v1":   {State: GroupVersionServed, Resources: []Resource{{Name: "widgets", Kind: "Widget"}}},
+		"failed.example/v1": {State: GroupVersionUnknown},
+	}}
+	served, unknown, cat := resolve(d, descs, nil)
+	if len(served) != 2 || served[0].Kind != "Widget" || served[0].Version != "v1" || served[1].Kind != "Gizmo" {
+		t.Errorf("served %+v; want Widget at v1 and the unknown Gizmo", served)
+	}
+	if len(unknown) != 1 || !unknown[objects.GroupKind{Group: "failed.example", Kind: "Gizmo"}] {
+		t.Errorf("unknown %v; want Gizmo only", unknown)
+	}
+	if !cat.Known("pack.example") || !cat.Known("other.example") || cat.Known("failed.example") {
+		t.Error("catalog disagrees with the resolver")
+	}
+	d.Complete = false
+	if _, unknown, _ = resolve(d, descs, nil); !unknown[objects.GroupKind{Group: "pack.example", Kind: "Widget"}] {
+		t.Errorf("incomplete discovery: unknown %v; want an omitted group version unknown", unknown)
+	}
+}
+
 // Service and EndpointSlice facts through assembly equal the list path's for the same objects.
 func TestServiceFactsMatchTheListPath(t *testing.T) {
 	svc := &corev1.Service{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Service"},
