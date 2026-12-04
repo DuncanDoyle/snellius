@@ -223,6 +223,23 @@ var expectations = map[string]func(*testing.T, coverage){
 		if _, ok := c.listOf("proxies"); ok {
 			t.Error("a cluster-wide proxy list under -n")
 		}
+		// Under -n a namespaced kind has one list per requested namespace; a cluster-scoped kind one cluster-wide list.
+		for id, ns := range map[string]string{gatewayList + "/default": "default", gatewayList + "/kgateway-system": "kgateway-system",
+			routeList + "/default": "default", routeList + "/kgateway-system": "kgateway-system", classList: ""} {
+			if l, ok := c.listOf(id); !ok || l.Namespace != ns {
+				t.Errorf("%s: %+v; want a list in %q", id, l, ns)
+			}
+		}
+		for _, id := range []string{gatewayList, routeList} {
+			if _, ok := c.listOf(id); ok {
+				t.Errorf("%s: a cluster-wide list under -n", id)
+			}
+		}
+		for _, o := range c.in.Observations {
+			if objects.RefOf(o.Object) == gatewayRef && o.List != gatewayList+"/kgateway-system" {
+				t.Errorf("Gateway in list %q; want its namespace's list", o.List)
+			}
+		}
 		if !c.noted("namespace backend", "outside the -n bound") {
 			t.Error("no note for namespace backend")
 		}
@@ -599,6 +616,13 @@ func TestReviewR1Coverage(t *testing.T) {
 		c := read(t, rebuild(t, clean, map[string]func(string) string{example: replace(`gateway.networking.k8s.io/v1\n`, "gateway.networking.k8s.io/v9\n")}))
 		if c.observed(routeRef) != 0 || !c.noted(example, "not served") {
 			t.Errorf("HTTPRoute observed %d; want not observed, with a note", c.observed(routeRef))
+		}
+	})
+	t.Run("a namespaced kind under _cluster", func(t *testing.T) {
+		const moved = routeList + "/_cluster/example.yaml"
+		c := read(t, renamed(t, rebuild(t, clean, map[string]func(string) string{example: replace(`(?m)^  namespace: default\n`, "")}), example, moved))
+		if c.observed(objects.Ref{Group: routeRef.Group, Kind: "HTTPRoute", Name: "example"}) != 0 || !c.noted(moved, "scope does not match") {
+			t.Error("a cluster-scoped HTTPRoute observed, or no note")
 		}
 	})
 	t.Run("clipped CRD annotations", func(t *testing.T) {
