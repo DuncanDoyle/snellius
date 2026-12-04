@@ -38,6 +38,9 @@ var (
 // notEvaluated is the reason of an input frombundle does not read yet.
 const notEvaluated = "not evaluated yet"
 
+// unattributed labels a discovery failure that names no version.
+const unattributed = "(unattributed)"
+
 // notThisRelease is the reason of an input whose completeness this release never claims (D-158).
 const notThisRelease = "completeness not evaluated in this release"
 
@@ -104,10 +107,10 @@ func Input(b *kgwbundle.Bundle) (offline.Input, error) {
 		case it.Path == kgwbundle.ServedPath || it.Path == kgwbundle.CRDsPath:
 			consumed[it.Path] = true // read by discovery and crdNote
 		case parts[0] == "cluster":
-			consumed[it.Path] = it.Path == "cluster/version.json"
+			consumed[it.Path] = opaqueMember(b, it.Path)
 			in.Notes = append(in.Notes, offline.CoverageNote{Input: it.Path, Reason: notEvaluated})
 		default:
-			consumed[it.Path] = notEvaluatedMember(parts)
+			consumed[it.Path] = opaqueMember(b, it.Path)
 			if it.Status != kgwbundle.ItemOK {
 				in.Notes = append(in.Notes, offline.CoverageNote{Input: it.Path, Reason: string(it.Status) + ": " + it.Reason})
 			}
@@ -128,19 +131,33 @@ func Input(b *kgwbundle.Bundle) (offline.Input, error) {
 	return in, nil
 }
 
-// notEvaluatedMember reports whether parts is a member path this release knows but
-// does not read: the check report, controller logs and metrics, and proxy files.
-func notEvaluatedMember(parts []string) bool {
+// opaqueMember reports whether p is a member this release knows but does not read,
+// committed with the content type its path expects (opaqueType). An object at a log
+// path is not consumed, so it is a gap.
+func opaqueMember(b *kgwbundle.Bundle, p string) bool {
+	want := opaqueType(strings.Split(p, "/"))
+	r, _, ok := b.Committed(p)
+	return want != "" && ok && r.ContentType == want
+}
+
+// opaqueType is the content type of a known member path this release does not read:
+// the cluster version, the check report, controller logs and metrics, and proxy files;
+// "" for any other path.
+func opaqueType(parts []string) string {
+	proxyFiles := map[string]string{"metrics.txt": kgwbundle.ContentPrometheus, "stats.txt": kgwbundle.ContentText,
+		"server_info.json": kgwbundle.ContentJSON, "certs.json": kgwbundle.ContentJSON,
+		"config_dump.json": kgwbundle.ContentConfigDump, "clusters.txt": kgwbundle.ContentText}
 	switch {
-	case len(parts) == 2 && parts[0] == "check" && parts[1] == "check.json":
-		return true
-	case len(parts) == 4 && (parts[0] == "controller" || parts[0] == "proxies"):
-		return parts[3] == "metrics.txt" || parts[0] == "proxies" &&
-			slices.Contains([]string{"stats.txt", "server_info.json", "certs.json", "config_dump.json", "clusters.txt"}, parts[3])
-	case len(parts) == 5 && (parts[0] == "controller" || parts[0] == "proxies"):
-		return parts[3] == "logs" && path.Ext(parts[4]) == ".log"
+	case len(parts) == 2 && (parts[0] == "cluster" && parts[1] == "version.json" || parts[0] == "check" && parts[1] == "check.json"):
+		return kgwbundle.ContentJSON
+	case len(parts) == 4 && parts[0] == "controller" && parts[3] == "metrics.txt":
+		return kgwbundle.ContentPrometheus
+	case len(parts) == 4 && parts[0] == "proxies":
+		return proxyFiles[parts[3]]
+	case len(parts) == 5 && (parts[0] == "controller" || parts[0] == "proxies") && parts[3] == "logs" && path.Ext(parts[4]) == ".log":
+		return kgwbundle.ContentText
 	}
-	return false
+	return ""
 }
 
 // wholeManifest applies design §5.2: nothing cut from the manifest, the member
@@ -209,7 +226,12 @@ func discovery(b *kgwbundle.Bundle, in *offline.Input) (offline.Discovery, map[s
 	}
 	for _, f := range s.Failures {
 		key := schema.GroupVersion{Group: f.Group, Version: f.Version}.String()
-		in.Notes = append(in.Notes, offline.CoverageNote{Input: "discovery " + cmpReason(key, "(unattributed)"), Reason: string(f.Status) + ": " + f.Reason})
+		// A failure without a version is unattributed, whatever its group; the gate counts it.
+		label := key
+		if f.Version == "" {
+			label = unattributed
+		}
+		in.Notes = append(in.Notes, offline.CoverageNote{Input: "discovery " + label, Reason: string(f.Status) + ": " + f.Reason})
 		if f.Version == "" {
 			return offline.Discovery{}, nil
 		}
@@ -230,9 +252,11 @@ func discovery(b *kgwbundle.Bundle, in *offline.Input) (offline.Discovery, map[s
 func workloads(b *kgwbundle.Bundle, in *offline.Input, p, ns, file string, whole bool) {
 	switch file {
 	case "namespace.yaml":
-		objs, reason := decode(b, p)
-		if reason == "" && (len(objs) != 1 || objects.RefOf(objs[0]) != (objects.Ref{Kind: "Namespace", Name: ns})) {
-			objs, reason = nil, "not the namespace's object"
+		// One Namespace object, as the install reader requires; a List is rejected.
+		var objs []*unstructured.Unstructured
+		u, reason := objectAt(b, p, namespaceKind, "_cluster", ns)
+		if reason == "" {
+			objs = []*unstructured.Unstructured{u}
 		}
 		l := offline.List{ID: p, Kind: namespaceKind, Namespace: ns, State: offline.Complete}
 		if reason != "" {
@@ -652,14 +676,20 @@ func cleanNote(b *kgwbundle.Bundle, n offline.CoverageNote, unlisted []string) b
 		return true
 	case n.Input == kgwbundle.ManifestFile && whole: // not whole only for InstallsOmitted
 		return true
-	case strings.HasPrefix(n.Input, "discovery ") && n.Input != "discovery (unattributed)":
-		// A named group version failure; any member it rejects is a gap of its own.
+	case strings.HasPrefix(n.Input, "discovery ") && n.Input != "discovery "+unattributed:
+		// A failure naming both group and version; any member it rejects is a gap of its own.
 		return true
 	}
-	// A record that is not ok wrote no copy.
+	// A path whose records are all not ok wrote no copy. On a path with an ok record,
+	// only the note of one record that is not ok is clean, such as a failed attempt
+	// before a committed retry, which (a) checks on its own.
 	rs := b.Records(n.Input)
-	return len(rs) > 0 && !slices.Contains(unlisted, n.Input) &&
-		!slices.ContainsFunc(rs, func(r kgwbundle.Record) bool { return r.Status == kgwbundle.ItemOK })
+	if len(rs) == 0 || slices.Contains(unlisted, n.Input) {
+		return false
+	}
+	notOK := func(r kgwbundle.Record) bool { return r.Status != kgwbundle.ItemOK }
+	return !slices.ContainsFunc(rs, func(r kgwbundle.Record) bool { return !notOK(r) }) ||
+		slices.ContainsFunc(rs, func(r kgwbundle.Record) bool { return notOK(r) && n.Reason == string(r.Status)+": "+r.Reason })
 }
 
 // committedRaw decodes the committed bytes of p under kgwbundle's YAML limits,
@@ -674,19 +704,6 @@ func committedRaw(b *kgwbundle.Bundle, p string) (any, bool) {
 		return nil, false
 	}
 	return raw, true
-}
-
-// decode reads the objects of the item at p: one object, or the items of a
-// List. The reason is why the item is not usable, "" when it is.
-func decode(b *kgwbundle.Bundle, p string) ([]*unstructured.Unstructured, string) {
-	o, reason := decodeObject(b, p)
-	if reason != "" {
-		return nil, reason
-	}
-	if l, ok := o.(*unstructured.UnstructuredList); ok {
-		return items(l), ""
-	}
-	return []*unstructured.Unstructured{o.(*unstructured.Unstructured)}, ""
 }
 
 // decodeList reads the item at p, which must be a "kind: List" envelope with an items array.

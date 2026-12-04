@@ -354,6 +354,8 @@ func TestCleanCaptureGate(t *testing.T) {
 	clean := fixture(t, "writer/clean.tar.gz")
 	const resPath = "resources/apps/Deployment/kgateway-system/kgateway.yaml"
 	const otherRes = "resources/apps/Deployment/kgateway-system/other.yaml"
+	const ctrlLog = "controller/kgateway-system/kgateway-7d9f8b6c5-abcde/logs/other.log"
+	const nsMember = "workloads/kgateway-system/namespace.yaml"
 	wrongSize := func(p string) func(map[string]any) {
 		return manifestItems(p, func(m map[string]any) { m["size"] = float64(7) })
 	}
@@ -455,6 +457,34 @@ func TestCleanCaptureGate(t *testing.T) {
 					"  uid: 16b25fc6-b4bc-49f0-bc05-50da8efe828d\nstatus:\n  readyReplicas: 0\n"
 			},
 		}), false},
+		// Codex q8 r8 #1: an object at a log path; the record's content type is object, not text.
+		{"object at a controller log path", rebuild(t, renamed(t, clean, routeList+"/default/example.yaml", ctrlLog), map[string]func(string) string{
+			ctrlLog: func(string) string {
+				return "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: kgateway\n  namespace: kgateway-system\n  resourceVersion: \"999\"\n" +
+					"  uid: 16b25fc6-b4bc-49f0-bc05-50da8efe828d\n"
+			},
+		}), false},
+		// Codex q8 r8 #2: a discovery failure with a group and no version is unattributed.
+		{"discovery failure with a group and no version", transform(t, clean, func(rel string, data []byte) (string, []byte) {
+			switch {
+			case strings.HasPrefix(rel, "resources/"):
+				return "", nil
+			case rel == kgwbundle.ServedPath:
+				return rel, []byte(strings.Replace(string(data), `"failures": []`, `"failures": [{"group": "apps", "version": "", "status": "failed", "reason": "timeout"}]`, 1))
+			}
+			return rel, data
+		}, func(item map[string]any) {
+			item["items"] = slices.DeleteFunc(item["items"].([]any), func(it any) bool { return strings.HasPrefix(it.(map[string]any)["path"].(string), "resources/") })
+		}), false},
+		// Codex q8 r8 #3: a Deployment with the controller's UID whose items hold the Namespace.
+		{"Namespace member that is a Deployment with items", rebuild(t, clean, map[string]func(string) string{nsMember: func(string) string {
+			return "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: kgateway\n  namespace: kgateway-system\n  resourceVersion: \"999\"\n" +
+				"  uid: 16b25fc6-b4bc-49f0-bc05-50da8efe828d\nitems:\n- apiVersion: v1\n  kind: Namespace\n  metadata:\n    name: kgateway-system\n"
+		}}), false},
+		// Codex q8 r8 #4: a failed attempt that wrote no copy, then a committed retry at the same path.
+		{"failed attempt before a committed retry", rebuild(t, clean, nil, func(item map[string]any) {
+			item["items"] = append(item["items"].([]any), map[string]any{"path": routeList + "/default/example.yaml", "status": "failed", "reason": "timeout"})
+		}), true},
 	} {
 		r, err := offline.Run(context.Background(), input(t, c.archive), offline.Options{})
 		if err != nil {
@@ -487,9 +517,18 @@ func TestCleanCaptureGate(t *testing.T) {
 	}
 }
 
-// Every writer conformance fixture either decides the controller branches or names its
-// gap, so a fixture whose gap the allowlist lets through silently shows up here.
+// Every writer conformance fixture has its expected outcome: 005 and the controller 021
+// both decide, or the capture names its gap. A new fixture must be added here.
 func TestFixturesDecideOrNameTheirGap(t *testing.T) {
+	// The fixtures that name a gap; every other one decides.
+	gaps := map[string]bool{
+		"bounded-manifest": true, // the manifest is not whole
+		"cut-manifest":     true, // the manifest is not whole
+		"identity-changed": true, // proxy items from an unverified Pod identity
+		"outside-bound":    true, // an outside-bound namespace note
+		"truncated-ok-log": true, // a truncated item
+		"v0.1.1":           true, // format 0: no served.json
+	}
 	out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "github.com/DuncanDoyle/kgwbundle").Output()
 	if err != nil {
 		t.Fatal(err)
@@ -499,19 +538,20 @@ func TestFixturesDecideOrNameTheirGap(t *testing.T) {
 		t.Fatalf("fixtures %v, %v", names, err)
 	}
 	for _, f := range names {
-		name := "writer/" + filepath.Base(f)
+		base := strings.TrimSuffix(filepath.Base(f), ".tar.gz")
+		name := "writer/" + base + ".tar.gz"
 		r, err := offline.Run(context.Background(), input(t, fixture(t, name)), offline.Options{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		decided := slices.ContainsFunc(r.Installs, func(ir offline.InstallResult) bool {
-			return slices.Contains(outcome(ir, "controller pods"), decidedState)
-		})
-		gap := slices.ContainsFunc(r.Coverage, func(n offline.CoverageNote) bool { return n.Input == "capture" })
-		if decided == gap {
-			t.Errorf("%s: decided %v, gap named %v; want exactly one", name, decided, gap)
+		decides := func(check string) bool {
+			return slices.ContainsFunc(r.Installs, func(ir offline.InstallResult) bool { return slices.Contains(outcome(ir, check), decidedState) })
 		}
-		t.Logf("%s: decided %v", name, decided)
+		gap := slices.ContainsFunc(r.Coverage, func(n offline.CoverageNote) bool { return n.Input == "capture" })
+		want := !gaps[base]
+		if decides("controller pods") != want || decides("stuck rollouts") != want || gap == want {
+			t.Errorf("%s: 005 %v, 021 %v, gap %v; want decided %v", name, decides("controller pods"), decides("stuck rollouts"), gap, want)
+		}
 	}
 }
 
