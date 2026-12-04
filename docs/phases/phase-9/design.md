@@ -6,7 +6,7 @@
 **Roadmap:** `docs/roadmap.md`, Phase 9; principles 4, 9 and 10
 **Decisions:** D-020, D-024, D-058, D-064, D-085, D-114, D-126, D-128 in `docs/decisions.md`. This design adds D-139 … D-147 (§13).
 **Code refs:** Snellius `file:line` at `31c5094`; kgateway at the tag named, or main `34e314f527` (2026-11-24).
-**Ships as:** `v0.10.0` (our call).
+**Ships as:** `v0.11.0` (owner, 2026-12-04: the bundle library ships first as `v0.10.0`, D-150).
 
 **One home per contract.** Strategies: §3. The kgateway strategy and its mirror: §4. Prediction model and API: §5. Search: §6. Test requests: §7. Visibility: §8. The conformance repo: §9. Program and upstream: §10. Testing: §11.
 
