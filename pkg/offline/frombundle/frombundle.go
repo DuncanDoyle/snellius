@@ -268,7 +268,9 @@ func namespaceLists(in *offline.Input, scope kgwbundle.Scope, present map[string
 			in.Lists = append(in.Lists, offline.List{ID: p, Kind: namespaceKind, Namespace: ns, State: offline.NotCollected, Reason: "no record"})
 		}
 	}
-	requested := func(l offline.List) bool { return l.Kind == namespaceKind && slices.Contains(scope.WorkloadNamespaces, l.Namespace) }
+	requested := func(l offline.List) bool {
+		return l.Kind == namespaceKind && slices.Contains(scope.WorkloadNamespaces, l.Namespace)
+	}
 	if reason == "" && slices.ContainsFunc(in.Lists, func(l offline.List) bool { return requested(l) && l.State != offline.Complete }) {
 		reason = "a workload namespace has no usable namespace.yaml"
 	}
@@ -456,7 +458,6 @@ func refAt(gk objects.GroupKind, dir, name string) objects.Ref {
 	return objects.Ref{Group: gk.Group, Kind: gk.Kind, Namespace: dir, Name: name}
 }
 
-
 // checkItems returns why a list's items fail the workload item checks, or "".
 func checkItems(objs []*unstructured.Unstructured, gk objects.GroupKind, ns string) string {
 	names, uids := map[string]bool{}, map[string]bool{}
@@ -501,7 +502,6 @@ func statusState(items []kgwbundle.Item) offline.ListState {
 	}
 	return st
 }
-
 
 // observations wraps objs read from p, in list (or "" for an independent read),
 // and marks the objects of a file whose messages redaction may have rewritten (design §5.6).
