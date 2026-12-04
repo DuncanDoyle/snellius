@@ -50,6 +50,8 @@ type assembly struct {
 	lists map[string]*listState
 	// kept is the one copy of each object that every later step reads (design §5.4).
 	kept map[objects.Ref]observed
+	// gaps are the namespaces where an observation that may be a Deployment was unusable (design §6.2 rule 4).
+	gaps map[string]bool
 }
 
 // observed is one observation with its list, nil for an independent read or an unknown list ID.
@@ -73,7 +75,7 @@ func (l *listState) covers(gk objects.GroupKind, ns string) bool {
 // conflicts marked, complete populations kept closed, Pods and Deployments
 // selected as the cache watches them (design §5.4).
 func assemble(in Input, served []kinds.Served, unknown map[objects.GroupKind]bool, podSel, depSel, proxySel []labels.Selector) (*assembly, error) {
-	a := &assembly{controllers: map[types.UID]install.Captured{}, conflicted: map[objects.Ref]bool{}, lists: map[string]*listState{}}
+	a := &assembly{controllers: map[types.UID]install.Captured{}, conflicted: map[objects.Ref]bool{}, lists: map[string]*listState{}, gaps: map[string]bool{}}
 	lists := a.lists
 	for _, l := range in.Lists {
 		if _, dup := lists[l.ID]; dup || l.ID == "" {
@@ -90,6 +92,9 @@ func assemble(in Input, served []kinds.Served, unknown map[objects.GroupKind]boo
 		if o.Object == nil || o.Object.GetKind() == "" || o.Object.GetName() == "" {
 			if uid := rawUID(o.Object); uid != "" {
 				dropped[uid] = true
+			}
+			if ns := deploymentGap(o); ns != "" {
+				a.gaps[ns] = true
 			}
 			a.notes = append(a.notes, CoverageNote{Input: o.Source, Reason: "observation without a kind or name"})
 			if l := lists[o.List]; l != nil {
@@ -189,13 +194,35 @@ func normalize(in Input) Input {
 	for i, o := range in.Observations {
 		if u := normalized(o.Object); u != nil {
 			in.Observations[i].Object = u
-		} else if uid := rawUID(o.Object); uid != "" {
+			continue
+		}
+		if o.Object != nil {
+			in.Observations[i].rawKind, _ = o.Object.Object["kind"].(string)
+			meta, _ := o.Object.Object["metadata"].(map[string]any)
+			in.Observations[i].rawNamespace, _ = meta["namespace"].(string)
+		}
+		if uid := rawUID(o.Object); uid != "" {
 			in.Observations[i].Object = &unstructured.Unstructured{Object: map[string]any{"metadata": map[string]any{"uid": string(uid)}}}
 		} else {
 			in.Observations[i].Object = nil
 		}
 	}
 	return in
+}
+
+// deploymentGap reports the namespace of a dropped observation that may be a
+// Deployment: its kind reads as Deployment or cannot be read at all; "" when it cannot.
+func deploymentGap(o Observation) string {
+	kind, ns := o.rawKind, o.rawNamespace
+	if o.Object != nil && o.Object.GetKind() != "" {
+		kind, ns = o.Object.GetKind(), o.Object.GetNamespace()
+	} else if o.Object != nil && ns == "" {
+		ns = o.Object.GetNamespace()
+	}
+	if kind != "" && kind != deploymentKind.Kind {
+		return ""
+	}
+	return ns
 }
 
 // normalized is u read back from its JSON encoding; nil when u does not round-trip
@@ -407,10 +434,22 @@ func keep(obs []observed) observed {
 // qualifies and has no conflict (design §6.2), recording that exact copy as the
 // captured one the health guard compares the install's Deployment against.
 func (a *assembly) identify(in Input) {
+	// Design §6.2 rule 4, on the final state: a namespace with an unusable or a
+	// conflicted Deployment observation identifies no Deployment.
+	incomplete := maps.Clone(a.gaps)
+	for r := range a.conflicted {
+		if r.Group == deploymentKind.Group && r.Kind == deploymentKind.Kind {
+			incomplete[r.Namespace] = true
+		}
+	}
+	for _, ns := range slices.Sorted(maps.Keys(incomplete)) {
+		a.notes = append(a.notes, CoverageNote{Input: "namespace " + ns,
+			Reason: "Deployment evidence incomplete: a Deployment observation is unusable or conflicted"})
+	}
 	for _, s := range in.Installs {
 		r := objects.Ref{Group: deploymentKind.Group, Kind: deploymentKind.Kind, Namespace: s.Namespace, Name: s.Deployment}
 		k, ok := a.kept[r]
-		if !ok || a.conflicted[r] {
+		if !ok || a.conflicted[r] || incomplete[r.Namespace] {
 			continue
 		}
 		if k.List != "" && !k.list.covers(deploymentKind, r.Namespace) {

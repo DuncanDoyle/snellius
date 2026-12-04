@@ -9,6 +9,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/DuncanDoyle/snellius/internal/comparekey"
 	"github.com/DuncanDoyle/snellius/internal/testutil"
@@ -395,7 +396,52 @@ func TestKeptCopyChosenAfterInvalidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if k := asm.kept[ctrlRef]; k.List != "" || len(asm.controllers) != 1 {
-		t.Errorf("kept from list %q, controllers %v; want the independent read, identified", k.List, asm.controllers)
+	// The conflicted sibling also makes the namespace's Deployment evidence incomplete (rule 4).
+	if k := asm.kept[ctrlRef]; k.List != "" || len(asm.controllers) != 0 {
+		t.Errorf("kept from list %q, controllers %v; want the independent read, not identified", k.List, asm.controllers)
+	}
+}
+
+// Design §6.2 rule 4 on plain input: a conflicted or unusable Deployment in the namespace
+// leaves a healthy controller there undecided (Q8 review r4).
+func TestDeploymentEvidenceGate(t *testing.T) {
+	recs := []Recorded{
+		{Install: "kgw.kgateway", Code: health.CodeControllerNotReady, Key: key005(controller(1, 1)), Reason: comparekey.ReasonNotReady, Severity: health.SeverityError, Resource: &ctrlRef},
+		{Install: "kgw.kgateway", Code: health.CodeRolloutStuck, Key: key021(ctrlRef), Reason: comparekey.ReasonProgressDeadline, Severity: health.SeverityWarning, Resource: &ctrlRef},
+	}
+	other := func(rv string) *unstructured.Unstructured {
+		b := testutil.ControllerDeployment("kgw", "b", "cr.kgateway.dev/kgateway-dev/kgateway:v2.4.7", 1, 1)
+		b.ResourceVersion = rv
+		return toU(t, b)
+	}
+	redacted := other("9")
+	redacted.Object["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["automountServiceAccountToken"] = "[redacted]"
+	for name, extra := range map[string][]Observation{
+		"second controller with a resourceVersion disagreement": {{Object: other("7"), Source: "get"}, {Object: other("8"), Source: "get"}},
+		"ordinary Deployment that fails typed conversion":       {{Object: redacted, Source: "get"}},
+	} {
+		in := plain(t, controller(1, 1), true)
+		in.Observations = append(in.Observations, extra...)
+		r, err := Run(t.Context(), in, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(r.Installs, func(ir InstallResult) bool { return ir.Install == "kgw.kgateway" })
+		if i < 0 {
+			t.Fatalf("%s: installs %+v; want kgw.kgateway", name, r.Installs)
+		}
+		for _, b := range r.Installs[i].Branches {
+			if (b.Branch == comparekey.BranchControllerNotReady || b.Check == "stuck rollouts") && b.State == branchDecided {
+				t.Errorf("%s: %s/%s decided; want could not check", name, b.Check, b.Branch)
+			}
+		}
+		for _, d := range Compare(recs, r) {
+			if d.Class != UndecidedOffline {
+				t.Errorf("%s: recorded %s: %s; want undecided", name, d.Recorded.Code, d.Class)
+			}
+		}
+		if !slices.ContainsFunc(r.Coverage, func(n CoverageNote) bool { return n.Input == "namespace kgw" }) {
+			t.Errorf("%s: coverage %+v; want the incomplete-evidence note", name, r.Coverage)
+		}
 	}
 }

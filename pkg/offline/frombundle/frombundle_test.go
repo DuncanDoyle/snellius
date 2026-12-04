@@ -358,6 +358,11 @@ func TestDeploymentEvidenceIncomplete(t *testing.T) {
 	}{
 		{"install member size mismatch", rebuild(t, clean, nil, wrongSize(installCopy)), false},
 		{"blind resources/apps/Deployment member", rebuild(t, renamed(t, clean, installCopy, resPath), nil, wrongSize(resPath)), false},
+		// Codex q8 r4: an ordinary Deployment whose redacted boolean fails typed conversion,
+		// beside the healthy controller with an intact install/ copy.
+		{"ordinary Deployment with a redacted boolean", rebuild(t, clean, map[string]func(string) string{workloadCopy: replace(`items:\n`,
+			"items:\n- apiVersion: apps/v1\n  kind: Deployment\n  metadata:\n    name: other\n    namespace: kgateway-system\n    resourceVersion: \"5\"\n    uid: other-uid\n"+
+				"  spec:\n    template:\n      spec:\n        automountServiceAccountToken: \"[redacted]\"\n")}), false},
 		{"denied workload list: the install read decides", rebuild(t, clean, nil, manifestItems(workloadCopy, func(m map[string]any) { m["status"], m["reason"] = "denied", "403" })), true},
 	} {
 		r, err := offline.Run(context.Background(), input(t, c.archive), offline.Options{})
