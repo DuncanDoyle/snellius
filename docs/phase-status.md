@@ -25,10 +25,12 @@ Status: design r8 and plan approved by the owner 2026-12-04 (option A; D-150 …
 - [x] Q5 (step 5) KGWUI-021 controller case; proxy case could not check; tag both 021 branches (controller and proxy) with their producing branch (step 3 re-review r2-3) — PR #86, stacked on #85, reviews/step5-codex.md (six fix rounds)
 - [x] Q8a (P1 correctness, from step 5 re-review 6) plain input: a fractional `json.Number` survives one normalization pass; evidence must come from the qualifying observation itself — src: reviews/step5-codex.md r6-1 — PR #87
 - [x] Q8b (P1 correctness, from step 5 re-review 6) a bundle list that fails to re-encode (`.nan`) loses its UID claims before assembly; also ask kgwbundle to reject NaN — src: reviews/step5-codex.md r6-2 — PR #87; with D-159 (threat model, two rules, clean-capture gate; owner to confirm) after ten review rounds
-- [ ] Q6 (step 6) remaining tests; README offline example, findings and documentation notes ← CURRENT
-- Later minors: offline promotions in roadmap order (023, 004, 024, proxy 021, status checks) after the design §11 writer fields (kgwctl#24; design §7.3)
+- [x] Q6 (step 6) remaining tests; README offline example, findings and documentation notes — PR #88, reviews/step6-codex.md
+- Later minors: offline promotions by their writer-field dependencies (024 and proxy 021 with kgwbundle v0.3.0; 023 and 004 also need field 3; then the status checks) after the design §11 writer fields (kgwctl#24; design §7.3)
 - [ ] Q7 (P3 correctness, deferred from step 3 review) the matrix test checks a hand-written table; checks should declare their codes, with a test that findings stay inside them — src: reviews/step3-codex.md r2 P3s
-- [ ] Q9 phase review, close, release gate, tag `v0.10.0`, program E16 update, kgwctl notice
+- [x] Q9a phase review (reviews/phase-codex.md): keep 005 and controller 021; three P1s and the gate design go to planned sub-phase B.1 (D-160, proposed)
+- [ ] B.1 structured evidence for the controller decisions (phase-B.1-brief.md) ← waits for owner approval of D-160
+- [ ] Q9 close, release gate, tag `v0.10.0`, program E16 update, kgwctl notice
 
 ### Exit gates
 - [ ] tests/vet pass (observed)

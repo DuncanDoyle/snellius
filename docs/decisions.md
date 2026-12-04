@@ -1994,3 +1994,18 @@ Measured on the reference machine, 5 runs per world:
 **Alternatives:** keep 004, 023 and 024 positive with further proof work on `v0.2.1` data (r3's scope; more rounds, a later tag, and still mostly "could not check" on real bundles); model every branch now (r1).
 
 **Consequences:** kgwctl 4c.4's acceptance cases for 004, 023 and 024, its skew case, and parity on those codes cannot pass on `v0.10.0`. kgwctl amends its acceptance or waits for the promotion minors. Promoting a branch is additive; narrowing what decides is a decision entry.
+
+## D-160 — Structured rejections and a controller-scoped evidence rule (2026-12-05, bundle library phase review)
+**Status:** proposed — the parent recommends it; it needs owner approval before any code (planned sub-phase B.1, `phases/bundle-library/phase-B.1-brief.md`).
+
+**Context:** The phase review (`phases/bundle-library/reviews/phase-codex.md`) found three false "cleared offline" paths and one design cost. All of them come from turning rejections into note text and fake observations and parsing them back. The design cost: the whole-capture gate of D-159 item 6 blocks valid captures such as `writer/outside-bound`, and lets coverage wording decide.
+
+**Decision (proposed):**
+1. `frombundle` and plain-input assembly record each rejection as one structured value: the reason, the affected listing domain, and any recoverable UID. Coverage notes, list completeness, conflict claims and the decision rule are all derived from these values. Nothing parses note text.
+2. 005 and the controller case of 021 decide when the evidence domain of the selected controller Deployment is clean. That domain is: its qualifying read, every copy of a Deployment in its namespace, the requested reads of that namespace, and any manifest gap that could hide such a copy. Gaps outside that domain stay in coverage and do not block.
+3. A check with no enabled branch offline does not run; it reads "could not check".
+4. This supersedes D-159 item 6. D-159's threat model and its two general rules stay.
+
+**Alternatives:** keep the whole-capture gate and patch the three paths (rejected: the review shows the duplication is the cause); ship `v0.10.0` with no decisions (rejected by the reviewer and by kgwctl D-041, which needs the 005 "cleared offline" case).
+
+**Consequences:** `v0.10.0` waits for B.1 and its review. Valid captures with unrelated gaps decide again.
