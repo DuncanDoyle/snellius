@@ -152,6 +152,15 @@ Rescoped 2026-11-22 (D-121): declared policy visibility. Snellius never resolves
 
 **Design question:** route precedence is defined by the Gateway API spec, so evaluating it over accepted routes is "speaking Gateway API". kgateway-specific behaviour (delegation, rule replacement) is the risk. The design decides whether the controller's xDS snapshot is used as a cross-check.
 
+### Bundle mode (E16)
+**Status:** library minor in design (awaiting owner approval); UI not started
+**Docs:** `docs/phases/bundle-library/` (library minor)
+
+Show one kgwctl support bundle in an environment with no access to the cluster (snellius#74). Owner priority (2026-11-28): right after Phase 9, before Phases 14 and 10–13.
+1. **Library minor, now (D-150):** `v0.10.0`, before Phase 9. Other Go programs build a snapshot from a bundle read through `kgwbundle`, or from plain objects, and run the engine once under the offline rules: missing or not-proven data never reads clean, held findings read "corroborated, not established", history branches read "could not check", and convergence stays unknown (E14). Recorded and recomputed findings stay apart. First consumer: kgwctl `bundle analyze` (Phase 4c.4). Also fixes snellius#79.
+2. **Bundle mode UI, after Phase 9:** open a bundle in Snellius, label each finding "recorded at capture" or "recomputed", and show where they differ, with its own authorization model (no SubjectAccessReview without a cluster).
+- Not in scope: collecting bundles on a schedule, alert context in bundles (kgwctl D-038).
+
 ### Phase 10 — Security Posture
 **Status:** Not started
 **Docs:** `docs/phases/phase-10/`

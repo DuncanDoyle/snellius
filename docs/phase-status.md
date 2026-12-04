@@ -1,21 +1,42 @@
 # Phase status
 
 ## Phase
-Phase: 8 — Policies & Filters
-Base: b01b677
-Docs: docs/phases/phase-8/
-Status: design approved (user, 2026-11-23); D-121 … D-129 accepted; runtime view in Phase 12. 8.1 closed 2026-11-23 (D-130 … D-134). 8.2 closed 2026-11-25 (D-135 … D-137; phases/phase-8/phase-8.2-complete.md). 8.3 closed 2026-11-25 (docs; phases/phase-8/phase-8.3-complete.md). Phase review done 2026-11-25 (phases/phase-8/reviews/phase-codex.md): 2 P1 and 5 P2 accepted and fixed in stabilization sub-phase 8.4, closed 2026-11-25 (phases/phase-8/phase-8.4-complete.md). Phase closed 2026-11-25 (phases/phase-8/phase-8-complete.md). Release steps await the user: merge #65, tag `v0.9.0`, then file the four 8.3 notices and update the program file (approved 2026-11-25). Then reset this file to Phase 9. Phase start: program read, scope endpoint filed as kgateway#15070, kgateway#14815 still open.
-Author: claude (Opus 5.5)
+Phase: Bundle library (E16) — library-only minor `v0.10.0`
+Base: 91e7d1c
+Author: anthropic (claude-opus-5-5) wrote the design and plan; the code author is recorded when implementation starts
+Advisory: none
+Docs: docs/phases/bundle-library/
+Status: design and plan drafted 2026-12-04 on branch `duncandoyle/bundleLibrary` (D-150 … D-156, proposed). Waiting on the cross-model design review and owner approval; no code before approval. Phase 9's design is pending owner approval on its own branch (`duncandoyle/phase9Design`, `6bdfd5d`; D-139 … D-147, edge E17); this file tracks the bundle library until that branch merges.
+
+### Queue
+- [ ] Q0 cross-model review of design + plan, triage, owner approval (incl. the four open questions, design §17) ← CURRENT
+- [ ] Q1 (step 1) snellius#79: `walk` reads each informer's access once (D-156)
+- [ ] Q2 (step 2) `cache.Assemble`, `Access.NotCollected`, `AvailNotCollected`
+- [ ] Q3 (step 3) offline mechanism in `pkg/health` and the safety net
+- [ ] Q4 (step 4) offline rules for every core and kgateway pack check (design §7.2)
+- [ ] Q5 (step 5) `pkg/offline`: input, build, run, result, version, join tolerance
+- [ ] Q6 (step 6) `offline.Compare`, four difference classes
+- [ ] Q7 (step 7) `pkg/offline/frombundle` on kgwbundle `v0.2.1`, every conformance fixture
+- [ ] Q8 (step 8) README offline example, findings and documentation notes
+- [ ] Q9 phase review, close, release gate, tag `v0.10.0`, program E16 update, kgwctl notice
+
+### Exit gates
+- [ ] tests/vet pass (observed)
+- [ ] all queue items done or deferred
+- [ ] design+plan cross-model review + triage: docs/phases/bundle-library/reviews/design-<reviewer>.md
+- [ ] phase cross-model review + triage: docs/phases/bundle-library/reviews/phase-<reviewer>.md
+- [ ] decisions.md / design / plan in sync with code
+- [ ] bundle-library-complete.md written, roadmap updated, tracked items closed (snellius#79, a comment on snellius#74)
 
 ## Sub-phase
 none
 
 ## Program
-Program file: https://github.com/DuncanDoyle/kgateway-tooling/blob/main/program.md (read 2026-11-22 at `bd1f17d`; merged on main at `090fd7e`, which adds M-4 and U12: P-008, P-009, M-1, M-2, E7, E13, E14).
-Waiting on: nothing for 8.1 and 8.2. Phase 12 needs xdsview `v0.5.0` (E13), tagged 2026-11-22; no impact before Phase 12. Program file latest: kgateway-tooling `56c8868` (U12 → kgateway#15070).
-Provides: E7 to kgwctl Phase 6, the declared-policy model `pkg/policy` (D-123). At phase close: update E7, M-1 (rule-1 entry, rule-2 status, D-128) and M-2 in the program file; notify kgwctl.
-Consumers: E2, E3, E8 delivered through `v0.8.0` (kgwctl#3 … #8).
-Open `cross-repo` issues here: #15, #21, #63 (xdsview E4/E5, for Phase 12; unchanged). The xdsview session will ask which of KGWUI-001, 006, 008, 025, 026 and the withheld-config signal answer the convergence questions (P-009 q6): answer it directly.
+Program file: https://github.com/DuncanDoyle/kgateway-tooling/blob/main/program.md (read 2026-12-04 at `386d436`).
+Waiting on: nothing. kgwbundle `v0.2.1` (E16, 2026-12-02) is the input format; kgwctl `v0.2.0` ships `bundle analyze` on it.
+Consumers: E16 to kgwctl Phase 4c.4 (offline recompute), which waits on this tag. At close: update E16 in the program file, then one `cross-repo` issue in kgwctl naming E16 and `v0.10.0`, after the tag's checks pass. Earlier: E2, E3, E8 through `v0.8.0`; E7 through `v0.9.0`.
+Open `cross-repo` issues here: #79 (fixed in this release), #74 (E16; the library covers kgwctl's needs, bundle mode follows Phase 9), #78 and #71 (xdsview E15, for Phase 12), #70 (xdsview Phase 9 review, done, not closed), #63, #21, #15 (E4/E5, for Phase 12).
+To propose after approval (design §11): one `cross-repo` issue in kgwctl for list outcomes, read times and typed recorded findings in kgwbundle.
 
 ## Carry-over (deferred to later phases)
 - (P4) Phase 8 and 9 (phase review PH6): extensions receive the raw publication beside per-object visibility helpers; policy relations (Phase 8, no inherited policy, D-121) and winning-route predictions must use viewer-scoped computations so a hidden input cannot change a readable result (D-085) — src: phases/phase-7/reviews/phase-codex.md
@@ -58,6 +79,8 @@ Open `cross-repo` issues here: #15, #21, #63 (xdsview E4/E5, for Phase 12; uncha
 - (P4) Move engine's rule-set fallbacks and the Gateway CRD table behind the pack (D-128, program open question 3)
 
 ## Notes
+- 2026-12-04: this file was reset from Phase 8 to the bundle library. Phase 8 closed 2026-11-25 (phases/phase-8/phase-8-complete.md); tags `v0.9.0` (Phase 8), `v0.9.1`, `v0.9.2` (UI round 0.9.2, D-148) and `v0.9.3` exist on main. Decision numbers: main ends at D-149, the Phase 9 branch uses D-139 … D-147, the bundle library uses D-150 … D-156.
+- Bundle library tag order (D-150): `v0.10.0` ships before Phase 9; Phase 9 becomes `v0.11.0` (its design still says `v0.10.0`).
 - 2026-11-25: xdsview Phase 9 (E15, snellius#70): Snellius review posted (1 P1, 2 P2, 3 P3); xdsview accepted all six. For Phase 12: `Dependencies(block).Objects` is `[]Dependent{Object, Kind}`; new gaps `policyRecord`, dropped Compose claims and `gatewaySource` (a consumer may close it with its captured Gateway; ListenerSet listeners show the gap); ambiguous candidates complete; `kgateway.Names()` names its checked minors; an empty `Gaps` means every expected input is attributed. Lands in xdsview `v0.7.0`. Update 2026-11-25: `Dependencies` is fail-closed. On the kgateway OSS corpus these always give gaps: routes whose names read several ways without `route_source` metadata, listeners without Gateway metadata (close with the captured Gateway), static bootstrap listeners, non-HCM network filters, mirror clusters. Expect Phase 12 to withhold more than it shows until kgateway emits route source metadata. Gap gains `Slot`, `Level`, `Cluster` (xdsview design §5, branch `duncandoyle/phase9`). Confirmed at xdsview `a348b52` (2026-11-26, snellius#70; one P2: direct-response route action needs an input). Phase 12 rules from that review: add the captured Gateway to every block (bootstrap inputs add no object); closing `gatewaySource` also requires every ListenerSet on that Gateway; never render raw `Metadata`, index warnings or any part of a withheld block; never pass hidden HTTPRoutes to `Query.Known`; review result changes at each xdsview bump. Phase 8 design §9 still names `origin.Policies` and `v0.5.0`: update at the Phase 12 design.
 - 2026-11-25: snellius#68 (from xdsview, E14): make "Config accepted" also require no KGWUI-025 or 026, or reword it; optional proxy-only version differences. User ruling 2026-11-25: keep the "Config accepted" label, show it only when 001, 024, 025 and 026 are all absent, no tooltip; document in the docs and site that Snellius does not compare config versions, so a connected proxy on old config still reads as accepted. Version differences wait for Phase 12. After the `v0.9.0` tag. Program read at kgateway-tooling `70fda55`.
 - 2026-11-25: KGWUI-026 e2e flake fixed in its own PR #69 (test bug: proxies kept the disconnect onset from earlier controller restarts).
@@ -73,15 +96,8 @@ Open `cross-repo` issues here: #15, #21, #63 (xdsview E4/E5, for Phase 12; uncha
 - The first release tag freezes API v1, install IDs and SPA URLs; make the ghcr packages public first (phase-1-complete.md).
 - The repo is public: per the public-repo hygiene rules, vendor and commercial edition names must not appear in code, file names, commit messages or PR text. Refer to them as "downstream distributions".
 
-## 8.4 queue (stabilization, from reviews/phase-codex.md; started 2026-11-25)
-- [x] Q8.4-1 (P1 correctness) 2.5 rules: an `Attached` older than the policy raises KGWUI-016 — 3e2b00e: `statusTargetFinding` read Attached without its generation; now skips a stale one
-- [x] Q8.4-2 (P1 correctness) a policy referenced by a route in another install gets a policy link whose detail returns 404 — 668ea2c, 21e5bda, 2b80fae: links and detail used different membership; policy link only for members with named get, else YAML with named get
-- [x] Q8.4-3 (P2 architecture) `/policies` ignores the namespace scope (D-100 item 8) — 1baf8c8: /policies takes the scope, intersected with its namespace filter
-- [x] Q8.4-4 (P2 architecture) `PartiallyValid` and `Overridden` read in core for every policy kind, not via the interpreter (design §8) — 3e2b00e, b5867bf, 827a61d, 4e9e8c5, 479bf06, 379ecad, 01f6ce2: readings and wording from the pack; kgateway checks carry their interpreter; one resolution point; the reading decides Has problems
-- [x] Q8.4-5 (P2 architecture) list-only ancestor rule lives in the API, not in `pkg/policy.Relations` (D-123, D-129) — 6dfb034: `policy.Inputs.ListOnlyKinds` (D-138)
-- [x] Q8.4-6 (P2 correctness) listener-specific policy view (design §§2, 6.5): build or defer (user) — 77fb09c, df23ed8: option B, policies in each expanded listener row
-- [x] Q8.4-7 (P2 correctness) upgrade and site notes overstate finding rules — 5161e2d, a6b79fd
-- Phase 10 design: an empty declared-policy group is not evidence that a route lacks auth — src: #carry-overs
+## Carry-over from Phase 8.4
+- Phase 10 design: an empty declared-policy group is not evidence that a route lacks auth — src: phases/phase-8/phase-8.4-complete.md
 
 ## Program rules added 2026-11-25 (kgateway-tooling `dbf7140`)
 - P-011 (identity): at the Phase 9 start, audit the remaining D-040 rank-based IDs against P-011 rule 2 (D-102 and D-132 comply)
