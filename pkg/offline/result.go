@@ -1,9 +1,11 @@
 package offline
 
 import (
+	"cmp"
 	"slices"
 	"time"
 
+	"github.com/DuncanDoyle/snellius/internal/comparekey"
 	"github.com/DuncanDoyle/snellius/pkg/engine"
 	"github.com/DuncanDoyle/snellius/pkg/health"
 	"github.com/DuncanDoyle/snellius/pkg/objects"
@@ -14,8 +16,8 @@ const convergenceUnknown = "unknown"
 
 // Branch outcome states.
 const (
-	BranchDecided       = "decided"
-	BranchCouldNotCheck = "could-not-check"
+	branchDecided       = "decided"
+	branchCouldNotCheck = "could-not-check"
 )
 
 // Result is the one assessment of an offline run.
@@ -45,7 +47,7 @@ type InstallResult struct {
 type BranchOutcome struct {
 	Check, Branch string
 	Codes         []string
-	// State is BranchDecided or BranchCouldNotCheck.
+	// State is "decided" or "could-not-check".
 	State string
 	// Reason is generic text that names no object.
 	Reason string
@@ -87,6 +89,19 @@ type Difference struct {
 func result(in Input, m *engine.Model, asm *assembly) *Result {
 	r := &Result{Snellius: Version(), CapturedAt: in.End, Convergence: convergenceUnknown, assessed: map[string]bool{},
 		Coverage: slices.Concat(in.Notes, asm.notes)}
+	// Every list that is not complete, as given or after assembly, says why.
+	for _, l := range in.Lists {
+		switch st := asm.lists[l.ID]; {
+		case l.State != Complete:
+			why := string(cmp.Or(l.State, NotCollected))
+			if l.Reason != "" {
+				why += ": " + l.Reason
+			}
+			r.Coverage = append(r.Coverage, CoverageNote{Input: l.ID, Reason: why})
+		case st == nil || !st.complete:
+			r.Coverage = append(r.Coverage, CoverageNote{Input: l.ID, Reason: "not complete: a member conflicts or does not decode"})
+		}
+	}
 	for _, im := range m.Installs {
 		ir := InstallResult{Install: im.Resolved.ID(), State: im.Health.State, Findings: slices.Clone(im.Health.Findings)}
 		if ir.State == health.StateHealthy { // rollUpOffline never gives it; fail closed regardless
@@ -97,9 +112,9 @@ func result(in Input, m *engine.Model, asm *assembly) *Result {
 				r.assessed[k] = true
 			}
 			for _, b := range off.Branches {
-				o := BranchOutcome{Check: b.Check, Branch: b.Branch, Codes: slices.Clone(b.Codes), State: BranchCouldNotCheck, Reason: b.Reason}
+				o := BranchOutcome{Check: b.Check, Branch: b.Branch, Codes: slices.Clone(b.Codes), State: branchCouldNotCheck, Reason: b.Reason}
 				if b.Decided {
-					o.State = BranchDecided
+					o.State = branchDecided
 				}
 				ir.Branches = append(ir.Branches, o)
 			}
@@ -170,13 +185,18 @@ func Compare(recorded []Recorded, r *Result) []Difference {
 }
 
 // keyOf is rec's comparison key: its own, or for a legacy KGWUI-005 the key of
-// its install and resource; "" when it has none.
+// its install and resource; "" when it has none or its key contradicts its
+// install, code or resource.
 func keyOf(rec Recorded) string {
 	switch {
 	case rec.Key != "":
+		p, ok := comparekey.Parse(rec.Key)
+		if !ok || p.Install() != rec.Install || p.Code() != rec.Code || rec.Resource != nil && p.Subject() != *rec.Resource {
+			return ""
+		}
 		return rec.Key
 	case rec.Code == health.CodeControllerNotReady && rec.Resource != nil:
-		return health.CompareKey(rec.Install, rec.Code, health.BranchControllerNotReady, *rec.Resource, "")
+		return comparekey.Key(rec.Install, rec.Code, comparekey.BranchControllerNotReady, *rec.Resource, "")
 	}
 	return ""
 }

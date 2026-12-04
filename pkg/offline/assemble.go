@@ -36,11 +36,13 @@ var notCollected = cache.Access{Err: "not collected", NotCollected: true}
 // assembly is one offline snapshot and what the run needs beside it.
 type assembly struct {
 	snap *cache.Snapshot
-	// controllers are the identified controller Deployments' UIDs (design §6.2).
-	controllers map[types.UID]bool
+	// controllers are the identified controller Deployments by UID (design §6.2).
+	controllers map[types.UID]objects.Ref
 	// conflicted are the objects two usable observations disagree on (design §5.4).
 	conflicted map[objects.Ref]bool
 	notes      []CoverageNote
+	// lists are the input lists, by ID, with what assembly left of their completeness.
+	lists map[string]*listState
 }
 
 // observed is one observation with its list, nil for an independent read or an unknown list ID.
@@ -64,8 +66,8 @@ func (l *listState) covers(gk objects.GroupKind, ns string) bool {
 // conflicts marked, complete populations kept closed, Pods and Deployments
 // selected as the cache watches them (design §5.4).
 func assemble(in Input, served []kinds.Served, unknown map[objects.GroupKind]bool, podSel, depSel, proxySel []labels.Selector) (*assembly, error) {
-	a := &assembly{controllers: map[types.UID]bool{}, conflicted: map[objects.Ref]bool{}}
-	lists := map[string]*listState{}
+	a := &assembly{controllers: map[types.UID]objects.Ref{}, conflicted: map[objects.Ref]bool{}, lists: map[string]*listState{}}
+	lists := a.lists
 	for _, l := range in.Lists {
 		if _, dup := lists[l.ID]; dup || l.ID == "" {
 			a.notes = append(a.notes, CoverageNote{Input: "list " + l.ID, Reason: "list ID empty or repeated"})
@@ -79,6 +81,9 @@ func assemble(in Input, served []kinds.Served, unknown map[objects.GroupKind]boo
 	for _, o := range in.Observations {
 		if o.Object == nil || o.Object.GetKind() == "" || o.Object.GetName() == "" {
 			a.notes = append(a.notes, CoverageNote{Input: o.Source, Reason: "observation without a kind or name"})
+			if l := lists[o.List]; l != nil {
+				l.complete = false // a dropped member leaves the list not whole
+			}
 			continue
 		}
 		r := objects.RefOf(o.Object)
@@ -89,6 +94,7 @@ func assemble(in Input, served []kinds.Served, unknown map[objects.GroupKind]boo
 	}
 	a.close(lists, byRef)
 	kept := make([]*unstructured.Unstructured, 0, len(order))
+	claims := map[types.UID][]objects.Ref{}
 	for _, r := range order {
 		obs := byRef[r]
 		for _, o := range obs[1:] {
@@ -96,9 +102,22 @@ func assemble(in Input, served []kinds.Served, unknown map[objects.GroupKind]boo
 				a.conflicted[r] = true
 			}
 		}
+		for _, o := range obs {
+			if uid := o.Object.GetUID(); uid != "" && !slices.Contains(claims[uid], r) {
+				claims[uid] = append(claims[uid], r)
+			}
+		}
 		kept = append(kept, keep(obs).Object)
 	}
-	snap, err := a.snapshot(in, kept, served, unknown, lists, podSel, depSel, proxySel)
+	// One UID claimed by two objects conflicts both, before any selector drops one (review #1).
+	for _, refs := range claims {
+		if len(refs) > 1 {
+			for _, r := range refs {
+				a.conflicted[r] = true
+			}
+		}
+	}
+	snap, err := a.snapshot(in, kept, byRef, served, unknown, lists, podSel, depSel, proxySel)
 	if err != nil {
 		return nil, err
 	}
@@ -152,7 +171,7 @@ func keep(obs []observed) observed {
 }
 
 // identify marks each selected install's controller Deployment that has a
-// qualifying read and no conflict (design §6.2). The engine matches it by UID.
+// qualifying read and no conflict (design §6.2). The engine matches it by UID and ref.
 func (a *assembly) identify(in Input, byRef map[objects.Ref][]observed) {
 	for _, s := range in.Installs {
 		r := objects.Ref{Group: deploymentKind.Group, Kind: deploymentKind.Kind, Namespace: s.Namespace, Name: s.Deployment}
@@ -162,7 +181,7 @@ func (a *assembly) identify(in Input, byRef map[objects.Ref][]observed) {
 			continue
 		}
 		if uid := keep(obs).Object.GetUID(); uid != "" {
-			a.controllers[uid] = true
+			a.controllers[uid] = r
 		}
 	}
 }
@@ -170,7 +189,7 @@ func (a *assembly) identify(in Input, byRef map[objects.Ref][]observed) {
 // snapshot turns the kept objects into a cache.Snapshot in offline mode. A
 // kind is readable only through a complete cluster-wide list; anything else is
 // not collected.
-func (a *assembly) snapshot(in Input, kept []*unstructured.Unstructured, served []kinds.Served, unknown map[objects.GroupKind]bool,
+func (a *assembly) snapshot(in Input, kept []*unstructured.Unstructured, byRef map[objects.Ref][]observed, served []kinds.Served, unknown map[objects.GroupKind]bool,
 	lists map[string]*listState, podSel, depSel, proxySel []labels.Selector,
 ) (*cache.Snapshot, error) {
 	s := &cache.Snapshot{Objects: map[schema.GroupVersionResource][]*unstructured.Unstructured{}, Access: map[schema.GroupVersionResource]cache.Access{},
@@ -189,11 +208,9 @@ func (a *assembly) snapshot(in Input, kept []*unstructured.Unstructured, served 
 	}
 	var p cachefacts.Printer
 	uids := map[types.UID]objects.Ref{}
-	// dupUID reports a second object with o's UID; both are conflicted, as live
-	// reads would dedupe them as one object.
+	// dupUID reports a second object with o's UID, which live reads dedupe; assemble conflicted both.
 	dupUID := func(o metav1.Object, r objects.Ref) bool {
-		if prev, ok := uids[o.GetUID()]; ok && o.GetUID() != "" {
-			a.conflicted[prev], a.conflicted[r] = true, true
+		if _, ok := uids[o.GetUID()]; ok && o.GetUID() != "" {
 			return true
 		}
 		uids[o.GetUID()] = r
@@ -243,6 +260,11 @@ func (a *assembly) snapshot(in Input, kept []*unstructured.Unstructured, served 
 		if err != nil {
 			a.conflicted[r] = true
 			a.notes = append(a.notes, CoverageNote{Input: r.Kind + " " + r.String(), Reason: "object does not decode as its kind"})
+			for _, o := range byRef[r] {
+				if o.list != nil {
+					o.list.complete = false // a dropped member leaves the list not whole
+				}
+			}
 		}
 	}
 	slices.SortFunc(s.Deployments, func(x, y *appsv1.Deployment) int { return byKey(x, y) })

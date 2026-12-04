@@ -17,6 +17,7 @@ import (
 
 	"github.com/DuncanDoyle/kgwbundle"
 
+	"github.com/DuncanDoyle/snellius/internal/comparekey"
 	"github.com/DuncanDoyle/snellius/pkg/health"
 	"github.com/DuncanDoyle/snellius/pkg/objects"
 	"github.com/DuncanDoyle/snellius/pkg/offline"
@@ -28,6 +29,9 @@ const (
 	workloadCopy = "workloads/kgateway-system/deployments.yaml"
 	installID    = "kgateway-system.kgateway"
 )
+
+// decidedState is a decided branch outcome.
+const decidedState = "decided"
 
 var controllerRef = objects.Ref{Group: "apps", Kind: "Deployment", Namespace: "kgateway-system", Name: "kgateway"}
 
@@ -173,8 +177,8 @@ func outcome(ir offline.InstallResult, check string) []string {
 func recorded005(exact bool) offline.Recorded {
 	r := offline.Recorded{Install: installID, Code: health.CodeControllerNotReady, Severity: health.SeverityError, Resource: &controllerRef}
 	if exact {
-		r.Key = health.CompareKey(installID, health.CodeControllerNotReady, health.BranchControllerNotReady, controllerRef, "")
-		r.Reason = health.ReasonNotReady
+		r.Key = comparekey.Key(installID, health.CodeControllerNotReady, comparekey.BranchControllerNotReady, controllerRef, "")
+		r.Reason = comparekey.ReasonNotReady
 	}
 	return r
 }
@@ -195,11 +199,11 @@ func TestCleanDecides005AndClears(t *testing.T) {
 		t.Fatalf("installs %+v; want %+v", in.Installs, want)
 	}
 	r, ir := runOn(t, in)
-	if got := outcome(ir, "controller pods"); !slices.Equal(got, []string{offline.BranchDecided}) || len(ir.Findings) != 0 {
+	if got := outcome(ir, "controller pods"); !slices.Equal(got, []string{decidedState}) || len(ir.Findings) != 0 {
 		t.Fatalf("005: %v, findings %+v; want decided with none", got, ir.Findings)
 	}
 	for _, check := range []string{"backend status", "status progress"} {
-		if got := outcome(ir, check); len(got) == 0 || slices.Contains(got, offline.BranchDecided) {
+		if got := outcome(ir, check); len(got) == 0 || slices.Contains(got, decidedState) {
 			t.Errorf("%s: %v; want could not check", check, got)
 		}
 	}
@@ -221,7 +225,7 @@ func TestStaleStatusCouldNotCheck(t *testing.T) {
 		"generation 0":             both(replace(`(\n\s+)(generation|observedGeneration): 1\n`, "${1}${2}: 0\n")),
 	} {
 		r, ir := runOn(t, input(t, rebuild(t, fixture(t, "writer/clean.tar.gz"), edits)))
-		if got := outcome(ir, "controller pods"); slices.Contains(got, offline.BranchDecided) || len(ir.Findings) != 0 {
+		if got := outcome(ir, "controller pods"); slices.Contains(got, decidedState) || len(ir.Findings) != 0 {
 			t.Errorf("%s: 005 %v, findings %+v; want could not check", name, got, ir.Findings)
 		}
 		if got := classes(offline.Compare([]offline.Recorded{recorded005(true)}, r)); !slices.Equal(got, []offline.DiffClass{offline.UndecidedOffline}) {
@@ -250,7 +254,7 @@ func TestLegacy005SameSeverityIsUndecided(t *testing.T) {
 func TestDifferingCopiesCouldNotCheck(t *testing.T) {
 	edits := map[string]func(string) string{installCopy: replace(`resourceVersion: "287"`, `resourceVersion: "286"`)}
 	r, ir := runOn(t, input(t, rebuild(t, fixture(t, "writer/clean.tar.gz"), edits)))
-	if got := outcome(ir, "controller pods"); slices.Contains(got, offline.BranchDecided) {
+	if got := outcome(ir, "controller pods"); slices.Contains(got, decidedState) {
 		t.Errorf("005 %v; want could not check", got)
 	}
 	if got := classes(offline.Compare([]offline.Recorded{recorded005(true)}, r)); !slices.Equal(got, []offline.DiffClass{offline.UndecidedOffline}) {
@@ -263,7 +267,7 @@ func TestUnlistedInstallCouldNotCheck(t *testing.T) {
 	in := input(t, fixture(t, "writer/clean.tar.gz"))
 	in.Installs = nil
 	r, ir := runOn(t, in)
-	if got := outcome(ir, "controller pods"); slices.Contains(got, offline.BranchDecided) || ir.State != health.StateUnknown {
+	if got := outcome(ir, "controller pods"); slices.Contains(got, decidedState) || ir.State != health.StateUnknown {
 		t.Errorf("005 %v, state %s; want could not check and unknown", got, ir.State)
 	}
 	if !slices.ContainsFunc(r.Coverage, func(n offline.CoverageNote) bool { return n.Input == "install "+installID }) {

@@ -153,6 +153,15 @@ func Run(ctx context.Context, in Input, o Options) (*Result, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	cfg, asm, err := config(in, o)
+	if err != nil {
+		return nil, err
+	}
+	return result(in, engine.New(cfg).Compute(), asm), nil
+}
+
+// config is the engine configuration of one offline run over in and its assembly.
+func config(in Input, o Options) (engine.Config, *assembly, error) {
 	reg := o.Registry
 	if reg == nil {
 		reg = extension.New()
@@ -160,17 +169,17 @@ func Run(ctx context.Context, in Input, o Options) (*Result, error) {
 	served, unknown, cat := resolve(in.Discovery, reg.Kinds, in.Observations)
 	cfg, err := setup.EngineConfig(served, setup.Options{Pinned: o.Pinned}, reg)
 	if err != nil {
-		return nil, err
+		return engine.Config{}, nil, err
 	}
 	pods, deployments, proxyPods := setup.Selectors(reg)
 	asm, err := assemble(in, served, unknown, pods, deployments, proxyPods)
 	if err != nil {
-		return nil, err
+		return engine.Config{}, nil, err
 	}
-	end := in.End
+	fixed := fixedClock{at: in.End}
 	cfg.Snapshots = staticSnapshot{asm.snap}
 	cfg.Catalog = func() kinds.Catalog { return cat }
-	cfg.Now = func() time.Time { return end }
+	cfg.Clock, cfg.Now = fixed, fixed.Now
 	// The scope verifier is off: no controller metrics reach an offline run.
 	cfg.Verifier = nil
 	hooks := cfg.HooksFor
@@ -182,6 +191,5 @@ func Run(ctx context.Context, in Input, o Options) (*Result, error) {
 	cfg.Offline = &health.Offline{Controllers: asm.controllers}
 	cfg.Logger = slog.New(slog.DiscardHandler)
 	cfg.NoMemo = true
-	m := engine.New(cfg).Compute()
-	return result(in, m, asm), nil
+	return cfg, asm, nil
 }

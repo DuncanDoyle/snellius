@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
+	"github.com/DuncanDoyle/snellius/internal/comparekey"
 	"github.com/DuncanDoyle/snellius/pkg/cache"
 	"github.com/DuncanDoyle/snellius/pkg/ctrllogs"
 	"github.com/DuncanDoyle/snellius/pkg/health/own"
@@ -213,11 +214,11 @@ func (c controllerCheck) Run(ctx RunContext) ([]Finding, CheckResult) {
 	if f, bad := notReady(d, CodeControllerNotReady, "controller-not-ready", "Controller", in.Install.ID(), in.workloads()); bad {
 		r := controllerRef(d)
 		f.Resource = &r
-		reason := ReasonNotReady
+		reason := comparekey.ReasonNotReady
 		if Desired(d) == 0 {
-			reason = ReasonScaledToZero
+			reason = comparekey.ReasonScaledToZero
 		}
-		f.Compare = &CompareData{Key: CompareKey(in.Install.ID(), CodeControllerNotReady, BranchControllerNotReady, r, ""), Reason: reason}
+		f.Compare = &CompareData{Key: comparekey.Key(in.Install.ID(), CodeControllerNotReady, comparekey.BranchControllerNotReady, r, ""), Reason: reason}
 		if in.Process != nil {
 			addNotReadyFacts(&f, &in.Process.Controller, d.Namespace, d.Status.ReadyReplicas, Desired(d))
 		}

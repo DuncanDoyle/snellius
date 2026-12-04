@@ -10,6 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 
+	"github.com/DuncanDoyle/snellius/internal/comparekey"
 	"github.com/DuncanDoyle/snellius/internal/testutil"
 	"github.com/DuncanDoyle/snellius/pkg/health"
 	"github.com/DuncanDoyle/snellius/pkg/objects"
@@ -60,12 +61,12 @@ func run(t *testing.T, in Input) *Result {
 // decided reports whether the 005 branch decided for the install.
 func decided(r *Result) bool {
 	return slices.ContainsFunc(r.Installs[0].Branches, func(b BranchOutcome) bool {
-		return b.Branch == health.BranchControllerNotReady && b.State == BranchDecided
+		return b.Branch == comparekey.BranchControllerNotReady && b.State == branchDecided
 	})
 }
 
 func key005(d *appsv1.Deployment) string {
-	return health.CompareKey(d.Namespace+"."+d.Name, health.CodeControllerNotReady, health.BranchControllerNotReady,
+	return comparekey.Key(d.Namespace+"."+d.Name, health.CodeControllerNotReady, comparekey.BranchControllerNotReady,
 		objects.Ref{Group: "apps", Kind: "Deployment", Namespace: d.Namespace, Name: d.Name}, "")
 }
 
@@ -74,10 +75,11 @@ func key005(d *appsv1.Deployment) string {
 func TestPlainInputDecides005(t *testing.T) {
 	d := controller(2, 1)
 	r := run(t, plain(t, d, true))
-	if !decided(r) || len(r.Installs[0].Findings) != 1 || r.Installs[0].Findings[0].Compare.Reason != health.ReasonNotReady {
+	if !decided(r) || len(r.Installs[0].Findings) != 1 || r.Installs[0].Findings[0].Compare.Reason != comparekey.ReasonNotReady {
 		t.Fatalf("declared: branches %+v findings %+v; want 005 not-ready decided", r.Installs[0].Branches, r.Installs[0].Findings)
 	}
-	if r.Installs[0].State != health.StateError || r.Convergence != "unknown" || !r.CapturedAt.Equal(end) {
+	// The decided error is published, yet the install is unknown: the other checks could not check.
+	if r.Installs[0].State != health.StateUnknown || r.Convergence != "unknown" || !r.CapturedAt.Equal(end) {
 		t.Errorf("state %s, convergence %q, captured %v", r.Installs[0].State, r.Convergence, r.CapturedAt)
 	}
 	r = run(t, plain(t, d, false))
@@ -171,7 +173,7 @@ func TestCompare(t *testing.T) {
 	res := &objects.Ref{Group: "apps", Kind: "Deployment", Namespace: "kgw", Name: "kgateway"}
 	rNotReady, rReady := run(t, plain(t, notReady, true)), run(t, plain(t, controller(1, 1), true))
 	rUndeclared := run(t, plain(t, notReady, false))
-	exact := Recorded{Install: "kgw.kgateway", Code: health.CodeControllerNotReady, Key: k, Reason: health.ReasonNotReady, Severity: health.SeverityError, Resource: res}
+	exact := Recorded{Install: "kgw.kgateway", Code: health.CodeControllerNotReady, Key: k, Reason: comparekey.ReasonNotReady, Severity: health.SeverityError, Resource: res}
 	legacy := Recorded{Install: "kgw.kgateway", Code: health.CodeControllerNotReady, Severity: health.SeverityError, Resource: res}
 	other := Recorded{Install: "kgw.kgateway", Code: health.CodeRouteUnattached, Severity: health.SeverityWarning}
 	class := func(ds []Difference) []DiffClass {
@@ -188,7 +190,7 @@ func TestCompare(t *testing.T) {
 		want []DiffClass
 	}{
 		{"same finding", []Recorded{exact}, rNotReady, nil},
-		{"reason differs", []Recorded{func() Recorded { e := exact; e.Reason = health.ReasonScaledToZero; return e }()}, rNotReady, []DiffClass{Changed}},
+		{"reason differs", []Recorded{func() Recorded { e := exact; e.Reason = comparekey.ReasonScaledToZero; return e }()}, rNotReady, []DiffClass{Changed}},
 		{"cleared on its exact key", []Recorded{exact}, rReady, []DiffClass{ClearedOffline}},
 		{"not assessed", []Recorded{exact}, rUndeclared, []DiffClass{UndecidedOffline}},
 		{"legacy, same severity", []Recorded{legacy}, rNotReady, []DiffClass{UndecidedOffline}},
@@ -201,5 +203,85 @@ func TestCompare(t *testing.T) {
 		if got := class(Compare(c.rec, c.r)); !slices.Equal(got, c.want) {
 			t.Errorf("%s: %v; want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// A selected Deployment that fails the selector cannot lend its UID to an
+// unselected one that passes it (review #1).
+func TestUIDClaimedTwiceCouldNotCheck(t *testing.T) {
+	a := controller(1, 1)
+	a.Labels = nil // fails the controller selector
+	b := testutil.ControllerDeployment("kgw", "b", "cr.kgateway.dev/kgateway-dev/kgateway:v2.4.7", 1, 1)
+	b.UID, b.Generation, b.Status.ObservedGeneration, b.ResourceVersion = a.UID, 1, 1, "5"
+	in := plain(t, a, true)
+	in.Observations = append(in.Observations, Observation{Object: toU(t, b), Source: "get"})
+	r, err := Run(context.Background(), in, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Installs) != 1 || r.Installs[0].Install != "kgw.b" || decided(r) {
+		t.Fatalf("installs %+v; want kgw.b, could not check", r.Installs)
+	}
+	rec := Recorded{Install: "kgw.b", Code: health.CodeControllerNotReady, Key: key005(b), Reason: comparekey.ReasonNotReady,
+		Severity: health.SeverityError, Resource: &objects.Ref{Group: "apps", Kind: "Deployment", Namespace: "kgw", Name: "b"}}
+	if got := Compare([]Recorded{rec}, r); len(got) != 1 || got[0].Class != UndecidedOffline {
+		t.Errorf("recorded 005 %+v; want undecided offline", got)
+	}
+}
+
+// A recorded key that contradicts its install, code or resource is undecided, never cleared (review #3).
+func TestContradictoryRecordedKeyIsUndecided(t *testing.T) {
+	d := controller(1, 1)
+	r := run(t, plain(t, d, true))
+	res := objects.Ref{Group: "apps", Kind: "Deployment", Namespace: "kgw", Name: "kgateway"}
+	exact := Recorded{Install: "kgw.kgateway", Code: health.CodeControllerNotReady, Key: key005(d), Reason: comparekey.ReasonNotReady,
+		Severity: health.SeverityError, Resource: &res}
+	other := res
+	other.Name = "other"
+	for name, c := range map[string]struct {
+		rec  func(Recorded) Recorded
+		want DiffClass
+	}{
+		"exact":         {func(r Recorded) Recorded { return r }, ClearedOffline},
+		"wrong code":    {func(r Recorded) Recorded { r.Code = health.CodeRolloutStuck; return r }, UndecidedOffline},
+		"wrong install": {func(r Recorded) Recorded { r.Install = "kgw.other"; return r }, UndecidedOffline},
+		"wrong subject": {func(r Recorded) Recorded { r.Resource = &other; return r }, UndecidedOffline},
+		"meaning key": {func(r Recorded) Recorded {
+			r.Key = comparekey.Key("kgw.kgateway", health.CodeControllerNotReady, comparekey.BranchControllerNotReady, res, "x")
+			return r
+		}, UndecidedOffline},
+		"not a key": {func(r Recorded) Recorded { r.Key = "x"; return r }, UndecidedOffline},
+	} {
+		if got := Compare([]Recorded{c.rec(exact)}, r); len(got) != 1 || got[0].Class != c.want {
+			t.Errorf("%s: %+v; want %s", name, got, c.want)
+		}
+	}
+}
+
+// On plain inputs, a list member assembly cannot decode leaves the list not complete (review #6).
+func TestUndecodableMemberInvalidatesList(t *testing.T) {
+	d := controller(1, 1)
+	bad := toU(t, testutil.ControllerDeployment("kgw", "bad", "img", 1, 1))
+	bad.Object["spec"] = map[string]any{"replicas": "many"}
+	in := plain(t, d, true)
+	in.Observations = []Observation{{Object: toU(t, d), List: "deps"}, {Object: bad, List: "deps"}}
+	in.Lists = []List{{ID: "deps", Kind: deploymentKind, Namespace: "kgw", State: Complete}}
+	r := run(t, in)
+	if decided(r) {
+		t.Error("005 decided from a list with an undecodable member")
+	}
+	if !slices.ContainsFunc(r.Coverage, func(n CoverageNote) bool { return n.Input == "deps" }) {
+		t.Errorf("coverage %+v; want a note for the list", r.Coverage)
+	}
+}
+
+// The offline engine's clock and Now are both stopped at the capture end (design §6.1).
+func TestFixedClockAtCaptureEnd(t *testing.T) {
+	cfg, _, err := config(plain(t, controller(1, 1), true), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Clock.Now().Equal(end) || !cfg.Now().Equal(end) {
+		t.Errorf("clock %v, now %v; want %v", cfg.Clock.Now(), cfg.Now(), end)
 	}
 }

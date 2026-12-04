@@ -1,33 +1,29 @@
 package health
 
 import (
-	"encoding/json"
+	"cmp"
+	"maps"
 	"reflect"
 	"slices"
 
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/DuncanDoyle/snellius/internal/comparekey"
 	"github.com/DuncanDoyle/snellius/pkg/objects"
 )
 
 // Offline marks an evaluation over one offline capture (bundle library design §7);
 // a nil Offline is a live run.
 type Offline struct {
-	// Controllers are the UIDs of the identified controller Deployments (design §6.2).
-	Controllers map[types.UID]bool
+	// Controllers are the identified controller Deployments (design §6.2): each
+	// UID with the Deployment it was identified as. Both must match the install's.
+	Controllers map[types.UID]objects.Ref
 }
 
 // CompareData is a finding's comparison key and reason token (bundle library design §8.1).
 type CompareData struct {
 	Key    string
 	Reason string
-}
-
-// CompareKey is the comparison key of one assessed subject: install, code,
-// branch, subject and meaning key, written as a JSON array.
-func CompareKey(install, code, branch string, subject objects.Ref, meaning string) string {
-	b, _ := json.Marshal([]string{install, code, branch, subject.Group, subject.Kind, subject.Namespace, subject.Name, meaning}) // strings always marshal
-	return string(b)
 }
 
 // OfflineReport is what an offline Evaluate decided, per matrix branch.
@@ -47,19 +43,13 @@ type OfflineBranch struct {
 	Reason string
 }
 
-// Branch tokens and reason tokens of the decide-now branches (design §8.1).
-const (
-	BranchControllerNotReady = "not-ready"
-	ReasonScaledToZero       = "scaled-to-zero"
-	ReasonNotReady           = "not-ready"
-)
-
 // Reasons a branch could not check offline; generic text that names no object.
 const (
 	offlineNoRule        = "no offline rule for this check"
 	offlineNotDecided    = "not decided offline in this release"
 	offlineNotIdentified = "controller Deployment not identified in the capture"
 	offlineStaleStatus   = "controller Deployment status not current"
+	offlineUnattributed  = "a finding carried no matching comparison data"
 )
 
 // offlineBranch is one branch of the offline matrix (design §7.2). A nil
@@ -79,22 +69,25 @@ type offlineEntry struct {
 // cnc is a branch that could not check offline in this release.
 func cnc(name string, codes ...string) offlineBranch { return offlineBranch{name: name, codes: codes} }
 
-// offlineMatrix has an entry for every registered check (design §7.2).
+// offlineMatrix has an entry for every registered check, its branches named
+// after the producing paths (design §7.2).
 var offlineMatrix = func() map[string]offlineEntry {
 	m := map[string]offlineEntry{}
 	for _, e := range []offlineEntry{
 		{cacheCheck{}, []offlineBranch{cnc("access", CodeSignalUnavailable)}},
 		{kindsCheck{}, []offlineBranch{cnc("served", CodeSignalUnavailable)}},
 		{scopeCheck{}, []offlineBranch{cnc("scope", CodeSignalUnavailable)}},
-		{controllerCheck{}, []offlineBranch{{name: BranchControllerNotReady, codes: []string{CodeControllerNotReady}, decide: decideController}}},
-		{conditionsCheck{}, []offlineBranch{cnc("status", CodeConditionFalse, CodeRouteUnattached, CodeRefUnresolved, CodeRefNotPermitted,
-			CodeRuleReplaced, CodePolicyTargetNotFound, CodeListenerConflicted), cnc("declared", CodeDelegatedNotAttached)}},
-		{proxyCheck{}, []offlineBranch{cnc("proxy", CodeProxyNotReady, CodeSelfManagedProxy)}},
+		{controllerCheck{}, []offlineBranch{{name: comparekey.BranchControllerNotReady, codes: []string{CodeControllerNotReady}, decide: decideController}}},
+		{conditionsCheck{}, []offlineBranch{
+			cnc("status", CodeConditionFalse, CodeRouteUnattached, CodeRefUnresolved, CodeRefNotPermitted, CodeRuleReplaced, CodeListenerConflicted),
+			cnc("status-target", CodePolicyTargetNotFound), cnc("declared", CodeDelegatedNotAttached),
+			cnc("computed-trigger", CodeDelegatedNotAttached), cnc("policy-target", CodePolicyTargetNotFound, CodeComputedDisagrees)}},
+		{proxyCheck{}, []offlineBranch{cnc("proxy", CodeProxyNotReady), cnc("self-managed", CodeSelfManagedProxy)}},
 		{xdsCheck{}, []offlineBranch{cnc("gauge", CodeXDSRejected), cnc("growth", CodeXDSRejected), cnc("restart-hold", CodeXDSRejected),
 			cnc("unavailable", CodeSignalUnavailable)}},
 		{unwatchedCheck{}, []offlineBranch{cnc("unwatched", CodeNamespaceNotWatched)}},
 		{ambiguityCheck{}, []offlineBranch{cnc("ambiguous", CodeAmbiguousOwnership)}},
-		{verifyCheck{}, []offlineBranch{cnc("mismatch", CodeScopeMismatch, CodeSignalUnavailable)}},
+		{verifyCheck{}, []offlineBranch{cnc("mismatch", CodeScopeMismatch), cnc("unavailable", CodeSignalUnavailable)}},
 		{backendCheck{}, []offlineBranch{cnc("backend", CodeConditionFalse)}},
 		{restartsCheck{}, []offlineBranch{cnc("restarts", CodeProcessRestarting)}},
 		{probesCheck{}, []offlineBranch{cnc("probes", CodeProbeFailing)}},
@@ -102,7 +95,7 @@ var offlineMatrix = func() map[string]offlineEntry {
 		{skewCheck{}, []offlineBranch{cnc("skew", CodeVersionSkew)}},
 		{proxyStatsCheck{proxyWarming}, []offlineBranch{cnc("warming", CodeProxyConfigWarming)}},
 		{proxyStatsCheck{proxyDisconnected}, []offlineBranch{cnc("disconnected", CodeProxyDisconnected)}},
-		{computedCheck{}, []offlineBranch{cnc("computed", CodeComputedDisagrees, CodeDelegatedNotAttached, CodePolicyTargetNotFound)}},
+		{computedCheck{}, []offlineBranch{cnc("computed", CodeComputedDisagrees)}},
 		{progressCheck{}, []offlineBranch{cnc("progress", CodeStatusNotProgressing)}},
 		{endpointsCheck{}, []offlineBranch{cnc("endpoints", CodeBackendNoReadyEndpoints)}},
 		{withheldCheck{}, []offlineBranch{cnc("withheld", CodeConfigWithheld), cnc("released", CodeConfigWithheld)}},
@@ -113,54 +106,71 @@ var offlineMatrix = func() map[string]offlineEntry {
 }()
 
 // decideController is 005's prerequisite: the install's controller Deployment is
-// identified and its status current; spec.replicas 0 decides from spec alone.
+// identified by UID and ref, and its status current; spec.replicas 0 decides from spec alone.
 func decideController(in Input) (objects.Ref, string) {
 	d := in.Install.Deployment
-	if d == nil || d.UID == "" || in.Offline == nil || !in.Offline.Controllers[d.UID] {
+	if d == nil || d.UID == "" || in.Offline == nil {
+		return objects.Ref{}, offlineNotIdentified
+	}
+	r := controllerRef(d)
+	if id, ok := in.Offline.Controllers[d.UID]; !ok || id != r {
 		return objects.Ref{}, offlineNotIdentified
 	}
 	if !scaledToZero(d) && (d.Generation <= 0 || d.Status.ObservedGeneration != d.Generation) {
 		return objects.Ref{}, offlineStaleStatus
 	}
-	return controllerRef(d), ""
+	return r, ""
 }
 
 // offlineRewrite keeps only the findings and OK result of c's decide-now branches
-// whose prerequisites hold; the rest could not check (design §7.1). It records
-// each branch's outcome and assessed keys in rep.
+// whose prerequisites hold; the rest could not check (design §7.1). A decided
+// branch with a finding it cannot attribute to its assessed key is withdrawn.
+// It records each branch's outcome and assessed keys in rep.
 func offlineRewrite(c Check, in Input, fs []Finding, cr CheckResult, rep *OfflineReport) ([]Finding, CheckResult) {
 	e, ok := offlineMatrix[c.Name()]
 	if !ok || reflect.TypeOf(c) != reflect.TypeOf(e.check) || c.Name() != e.check.Name() {
 		rep.Branches = append(rep.Branches, OfflineBranch{Check: c.Name(), Reason: offlineNoRule})
 		return nil, couldNotCheck(c, cr, in, offlineNoRule)
 	}
-	assessed := map[string]bool{}
-	why := ""
-	for _, b := range e.branches {
-		ob := OfflineBranch{Check: c.Name(), Branch: b.name, Codes: slices.Clone(b.codes), Reason: offlineNotDecided}
-		if b.decide != nil {
-			var subj objects.Ref
-			if subj, ob.Reason = b.decide(in); ob.Reason == "" {
-				ob.Decided = true
-				for _, code := range b.codes {
-					k := CompareKey(in.Install.ID(), code, b.name, subj, "")
-					assessed[k] = true
-					rep.Assessed = append(rep.Assessed, k)
-				}
+	outs := make([]OfflineBranch, len(e.branches))
+	keys := make([]map[string]bool, len(e.branches)) // each decided branch's assessed keys
+	for i, b := range e.branches {
+		outs[i] = OfflineBranch{Check: c.Name(), Branch: b.name, Codes: slices.Clone(b.codes), Reason: offlineNotDecided}
+		if b.decide == nil {
+			continue
+		}
+		subj, why := b.decide(in)
+		if outs[i].Reason = why; why != "" {
+			continue
+		}
+		outs[i].Decided, keys[i] = true, map[string]bool{}
+		for _, code := range b.codes {
+			keys[i][comparekey.Key(in.Install.ID(), code, b.name, subj, "")] = true
+		}
+	}
+	// A finding of a decided branch must carry one of its assessed keys; any other withdraws the branch.
+	for _, f := range fs {
+		for i, b := range e.branches {
+			if outs[i].Decided && slices.Contains(b.codes, f.Code) && (f.Compare == nil || !keys[i][f.Compare.Key]) {
+				outs[i].Decided, outs[i].Reason = false, offlineUnattributed
 			}
 		}
-		if !ob.Decided && why == "" {
-			why = ob.Reason
-		}
-		rep.Branches = append(rep.Branches, ob)
 	}
-	// Only a finding on an assessed key survives; one without comparison data cannot be cleared or matched.
 	var kept []Finding
+	why := ""
+	for i := range outs {
+		if !outs[i].Decided {
+			why = cmp.Or(why, outs[i].Reason)
+			continue
+		}
+		rep.Assessed = append(rep.Assessed, slices.Sorted(maps.Keys(keys[i]))...)
+	}
 	for _, f := range fs {
-		if f.Compare != nil && assessed[f.Compare.Key] {
+		if i := slices.IndexFunc(outs, func(o OfflineBranch) bool { return o.Decided && slices.Contains(o.Codes, f.Code) }); i >= 0 {
 			kept = append(kept, f)
 		}
 	}
+	rep.Branches = append(rep.Branches, outs...)
 	if why != "" {
 		return kept, couldNotCheck(c, cr, in, why)
 	}
@@ -173,19 +183,15 @@ func couldNotCheck(c Check, cr CheckResult, in Input, why string) CheckResult {
 }
 
 // rollUpOffline is RollUp for an offline run: any result that is not OK makes
-// the state unknown, and no offline install is healthy (design §7.1).
+// the state unknown, decided errors included, and no offline install is healthy (design §7.1).
 func rollUpOffline(fs []Finding, cs []CheckResult) State {
-	s := RollUp(fs, cs)
-	if s == StateError {
-		return s
-	}
 	for _, c := range cs {
 		if !c.OK {
 			return StateUnknown
 		}
 	}
-	if s == StateHealthy {
-		return StateUnknown
+	if s := RollUp(fs, cs); s != StateHealthy {
+		return s
 	}
-	return s
+	return StateUnknown
 }

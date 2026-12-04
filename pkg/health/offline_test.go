@@ -6,18 +6,25 @@ import (
 	"testing"
 
 	"k8s.io/apimachinery/pkg/types"
+
+	"github.com/DuncanDoyle/snellius/internal/comparekey"
+	"github.com/DuncanDoyle/snellius/pkg/objects"
 )
 
-// offlineWorld is healthyWorld with a current controller status, evaluated
-// offline with the controller identified when identified is set.
+// offlineInput is w's input evaluated offline, with the controller identified when identified is set.
 func offlineInput(t *testing.T, w *world, identified bool) Input {
 	t.Helper()
 	in := w.input(t)
-	in.Offline = &Offline{Controllers: map[types.UID]bool{}}
+	in.Offline = &Offline{Controllers: map[types.UID]objects.Ref{}}
 	if identified {
-		in.Offline.Controllers[w.ctrl.UID] = true
+		in.Offline.Controllers[w.ctrl.UID] = controllerRef(w.ctrl)
 	}
 	return in
+}
+
+// key005 is the 005 comparison key of w's controller.
+func key005(w *world) string {
+	return comparekey.Key("kgw.kgateway", CodeControllerNotReady, comparekey.BranchControllerNotReady, controllerRef(w.ctrl), "")
 }
 
 // currentWorld is healthyWorld whose controller status describes its current generation.
@@ -75,6 +82,40 @@ func TestOfflineMatrixCoversEveryCheck(t *testing.T) {
 			t.Errorf("code %s (%s) has no offline matrix entry", code, name)
 		}
 	}
+	// Each producer's branches and codes, as its source raises them.
+	want := map[string]map[string][]string{
+		"cluster access":           {"access": {CodeSignalUnavailable}},
+		"served kinds":             {"served": {CodeSignalUnavailable}},
+		"controller scope":         {"scope": {CodeSignalUnavailable}},
+		"controller pods":          {"not-ready": {CodeControllerNotReady}},
+		"resource status":          {"status": {CodeConditionFalse, CodeRouteUnattached, CodeRefUnresolved, CodeRefNotPermitted, CodeRuleReplaced, CodeListenerConflicted}, "status-target": {CodePolicyTargetNotFound}, "declared": {CodeDelegatedNotAttached}, "computed-trigger": {CodeDelegatedNotAttached}, "policy-target": {CodePolicyTargetNotFound, CodeComputedDisagrees}},
+		"gateway proxies":          {"proxy": {CodeProxyNotReady}, "self-managed": {CodeSelfManagedProxy}},
+		"xDS rejects":              {"gauge": {CodeXDSRejected}, "growth": {CodeXDSRejected}, "restart-hold": {CodeXDSRejected}, "unavailable": {CodeSignalUnavailable}},
+		"watched namespaces":       {"unwatched": {CodeNamespaceNotWatched}},
+		"gateway ownership":        {"ambiguous": {CodeAmbiguousOwnership}},
+		"scope matches controller": {"mismatch": {CodeScopeMismatch}, "unavailable": {CodeSignalUnavailable}},
+		"backend status":           {"backend": {CodeConditionFalse}},
+		"process restarts":         {"restarts": {CodeProcessRestarting}},
+		"probe failures":           {"probes": {CodeProbeFailing}},
+		"stuck rollouts":           {"controller": {CodeRolloutStuck}, "proxy": {CodeRolloutStuck}},
+		"version skew":             {"skew": {CodeVersionSkew}},
+		"proxy config warming":     {"warming": {CodeProxyConfigWarming}},
+		"proxy connection":         {"disconnected": {CodeProxyDisconnected}},
+		"computed views":           {"computed": {CodeComputedDisagrees}},
+		"status progress":          {"progress": {CodeStatusNotProgressing}},
+		"backend endpoints":        {"endpoints": {CodeBackendNoReadyEndpoints}},
+		"withheld config":          {"withheld": {CodeConfigWithheld}, "released": {CodeConfigWithheld}},
+	}
+	got := map[string]map[string][]string{}
+	for name, e := range offlineMatrix {
+		got[name] = map[string][]string{}
+		for _, b := range e.branches {
+			got[name][b.name] = b.codes
+		}
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("matrix branches and codes per producer:\n got %v\nwant %v", got, want)
+	}
 }
 
 // Offline, every branch but 005 reads could not check, including checks that
@@ -121,9 +162,7 @@ func TestOfflineEveryOtherBranchCouldNotCheck(t *testing.T) {
 
 // 005 decides only for an identified controller with current status; spec.replicas 0 decides from spec alone (design §7.2).
 func TestOfflineControllerNotReady(t *testing.T) {
-	key := func(w *world) string {
-		return CompareKey("kgw.kgateway", CodeControllerNotReady, BranchControllerNotReady, controllerRef(w.ctrl), "")
-	}
+	key := key005
 	for _, c := range []struct {
 		name       string
 		w          func() *world
@@ -131,7 +170,7 @@ func TestOfflineControllerNotReady(t *testing.T) {
 		decided    bool
 		reason     string // the 005 finding's reason token; "" for none
 	}{
-		{"not ready, current", func() *world { return currentWorld(2, 1) }, true, true, ReasonNotReady},
+		{"not ready, current", func() *world { return currentWorld(2, 1) }, true, true, comparekey.ReasonNotReady},
 		{"ready, current", func() *world { return currentWorld(1, 1) }, true, true, ""},
 		{"stale status shows ready", func() *world {
 			w := currentWorld(1, 1)
@@ -147,7 +186,7 @@ func TestOfflineControllerNotReady(t *testing.T) {
 			w := currentWorld(0, 1)
 			w.ctrl.Generation = 3
 			return w
-		}, true, true, ReasonScaledToZero},
+		}, true, true, comparekey.ReasonScaledToZero},
 		{"not identified", func() *world { return currentWorld(2, 1) }, false, false, ""},
 	} {
 		w := c.w()
@@ -211,7 +250,7 @@ func TestOfflineSameNameCheckCouldNotCheck(t *testing.T) {
 	}
 }
 
-// Offline roll-up: a could-not-check result makes the install unknown; no offline install is healthy.
+// Offline roll-up: a could-not-check result makes the install unknown, decided errors included; no offline install is healthy.
 func TestOfflineRollUp(t *testing.T) {
 	ok := CheckResult{Name: "a", OK: true, Required: true}
 	cnc := CheckResult{Name: "b", Unavailable: AvailNotCollected, Error: "x"}
@@ -226,7 +265,8 @@ func TestOfflineRollUp(t *testing.T) {
 		{nil, []CheckResult{ok, cnc}, StateUnknown},
 		{warn, []CheckResult{ok, cnc}, StateUnknown},
 		{warn, []CheckResult{ok}, StateWarning},
-		{errf, []CheckResult{cnc}, StateError},
+		{errf, []CheckResult{ok, cnc}, StateUnknown},
+		{errf, []CheckResult{ok}, StateError},
 	} {
 		if got := rollUpOffline(c.fs, c.cs); got != c.want {
 			t.Errorf("rollUpOffline(%v, %v) = %s; want %s", c.fs, c.cs, got, c.want)
@@ -234,5 +274,30 @@ func TestOfflineRollUp(t *testing.T) {
 	}
 	if RollUp(nil, []CheckResult{ok, cnc}) != StateHealthy {
 		t.Error("live roll-up must keep ignoring not-available results")
+	}
+}
+
+// The identification binds a UID to its Deployment: the same UID on another ref does not decide.
+func TestOfflineControllerBoundToRef(t *testing.T) {
+	w := currentWorld(2, 1)
+	in := offlineInput(t, w, false)
+	in.Offline.Controllers[w.ctrl.UID] = objects.Ref{Group: "apps", Kind: "Deployment", Namespace: "kgw", Name: "other"}
+	r := Evaluate(in, []Check{controllerCheck{}}, Runtime{})
+	if len(r.Offline.Assessed) != 0 || len(r.Findings) != 0 {
+		t.Errorf("assessed %v, findings %+v; want could not check", r.Offline.Assessed, r.Findings)
+	}
+}
+
+// A decide-now branch whose finding carries no matching comparison data is not assessed (review #4).
+func TestOfflineUnattributedFindingWithdrawsTheBranch(t *testing.T) {
+	w := currentWorld(2, 1)
+	in := offlineInput(t, w, true)
+	for name, cmp := range map[string]*CompareData{"no data": nil, "other key": {Key: "x", Reason: comparekey.ReasonNotReady}} {
+		rep := &OfflineReport{}
+		fs, cr := offlineRewrite(controllerCheck{}, in, []Finding{{Code: CodeControllerNotReady, Severity: SeverityError, Compare: cmp}},
+			ok(controllerCheck{}.Name(), true, in.Now), rep)
+		if len(rep.Assessed) != 0 || len(fs) != 0 || cr.OK || rep.Branches[0].Decided {
+			t.Errorf("%s: assessed %v, findings %+v, result %+v; want could not check", name, rep.Assessed, fs, cr)
+		}
 	}
 }
