@@ -17,6 +17,8 @@ type Access struct {
 	Err string `json:"error,omitempty"`
 	// Denied marks an Err the API server returned as 403 Forbidden.
 	Denied bool `json:"denied,omitempty"`
+	// NotCollected marks an input an offline capture did not collect. Offline only; live never sets it.
+	NotCollected bool `json:"notCollected,omitempty"`
 }
 
 // KindPrint summarises one kind's objects: their count and the wrapping sum

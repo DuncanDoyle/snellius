@@ -22,6 +22,8 @@ const (
 	AvailNotOnVersion Availability = "not-on-version"
 	// AvailNotObserved: nothing to observe, such as a self-managed Gateway's proxies.
 	AvailNotObserved Availability = "not-observed"
+	// AvailNotCollected: the input was not collected in an offline capture.
+	AvailNotCollected Availability = "not-collected"
 )
 
 // NotForThisController is the detail of a check whose input an install has

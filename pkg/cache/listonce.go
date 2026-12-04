@@ -12,10 +12,11 @@ import (
 	toolscache "k8s.io/client-go/tools/cache"
 )
 
-// Snapshot modes: from a Cache's informers, or from ListOnce's LISTs.
+// Snapshot modes: from a Cache's informers, from ListOnce's LISTs, or from an offline capture.
 const (
-	ModeWatch = "watch"
-	ModeList  = "list"
+	ModeWatch   = "watch"
+	ModeList    = "list"
+	ModeOffline = "offline"
 )
 
 // ListOnce fills the snapshot a synced Cache over cfg would give from one LIST
