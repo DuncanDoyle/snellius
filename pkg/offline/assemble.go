@@ -3,6 +3,7 @@ package offline
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -371,6 +372,21 @@ func resolve(d Discovery, descs []kinds.Descriptor, obs []Observation) ([]kinds.
 		}
 	}
 	return served, unknown, kinds.NewCatalog(gks, groups)
+}
+
+// discoveryNotes say which kinds discovery left unknown, sorted, and when the
+// reference Catalog knows no group (design §5.5).
+func discoveryNotes(d Discovery, unknown map[objects.GroupKind]bool) []CoverageNote {
+	var out []CoverageNote
+	if len(d.GroupVersions) == 0 {
+		out = append(out, CoverageNote{Input: "discovery", Reason: "not recorded: every group is unknown"})
+	}
+	for _, gk := range slices.SortedFunc(maps.Keys(unknown), func(x, y objects.GroupKind) int {
+		return cmp.Or(strings.Compare(x.Group, y.Group), strings.Compare(x.Kind, y.Kind))
+	}) {
+		out = append(out, CoverageNote{Input: "kind " + gk.Group + "/" + gk.Kind, Reason: "discovery unknown: not collected"})
+	}
+	return out
 }
 
 // observedVersion is the version of desc's first observation that names one of

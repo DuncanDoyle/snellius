@@ -451,8 +451,4 @@ func TestReviewR2Coverage(t *testing.T) {
 	if l := list(input(t, rebuild(t, clean, nil, records("denied", "failed"))), workloadCopy); l.State != offline.Denied {
 		t.Errorf("denied and failed: %+v; want denied", l)
 	}
-
-	if l := list(input(t, clean), "workloads/default/events.yaml"); l.State != offline.NotCollected || l.Reason != "not evaluated yet" {
-		t.Errorf("events: %+v; want not collected, not evaluated yet", l)
-	}
 }

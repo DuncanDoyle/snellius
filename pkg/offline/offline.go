@@ -176,6 +176,7 @@ func config(in Input, o Options) (engine.Config, *assembly, error) {
 	if err != nil {
 		return engine.Config{}, nil, err
 	}
+	asm.notes = append(asm.notes, discoveryNotes(in.Discovery, unknown)...)
 	fixed := fixedClock{at: in.End}
 	cfg.Snapshots = staticSnapshot{asm.snap}
 	cfg.Catalog = func() kinds.Catalog { return cat }
