@@ -135,8 +135,9 @@ func TestCompleteDiscoveryForPackKinds(t *testing.T) {
 	}
 }
 
-// Assembly against the informer path (design §13.2): for the same objects, the
-// Service, EndpointSlice and Namespace facts and their Source fingerprint equal the list path's.
+// Assembly against the cache's one-shot list path, cache.ListOnce (design §13.2): for the same objects,
+// the Service, EndpointSlice and Namespace facts, and those kinds' Source prints and access, are equal.
+// List and watch parity is pkg/cache's own test.
 func TestServiceFactsMatchTheListPath(t *testing.T) {
 	svc := &corev1.Service{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Service"},
 		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "web", UID: "s1", ResourceVersion: "3"},

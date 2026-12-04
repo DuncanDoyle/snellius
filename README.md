@@ -520,7 +520,7 @@ A one-shot caller, such as a CLI, builds the same model with `policy.Read`, `pol
 
 A support bundle is one archive that kgwctl writes: a capture of a cluster, with the findings kgwctl recorded at that time. `pkg/offline` runs the Snellius health checks once on such a capture, with no cluster and no network call. `pkg/offline/frombundle` turns a bundle into `offline.Input`; it is the only package that reads the archive format, through `github.com/DuncanDoyle/kgwbundle` v0.2.1. A caller with its own reads can fill `offline.Input` directly.
 
-This is [pkg/offline/frombundle/example_test.go](pkg/offline/frombundle/example_test.go), which the test suite runs on kgwbundle's `writer/clean` conformance bundle. `bundlePath` is the archive's path. It imports `kgwbundle`, `pkg/health`, `pkg/objects`, `pkg/offline` and `pkg/offline/frombundle`. The caller decodes the recorded findings from the bundle's check report itself.
+This is [pkg/offline/frombundle/example_test.go](pkg/offline/frombundle/example_test.go), which the test suite runs on kgwbundle's `writer/clean` conformance bundle. `bundlePath` is the archive's path. It imports `kgwbundle`, `pkg/health`, `pkg/objects`, `pkg/offline` and `pkg/offline/frombundle`. A real caller decodes the recorded findings from the bundle's check report itself. That report is empty in `writer/clean`, so the example passes one sample KGWUI-005.
 
 ```go
 // analyze runs the health checks on the support bundle at path, with no
@@ -551,7 +551,7 @@ func analyze(path string, recorded []offline.Recorded) (*offline.Result, []offli
 }
 
 func Example() {
-	// A KGWUI-005 from the check report in the bundle, decoded by the caller.
+	// Sample input: writer/clean's check report records no findings, so this KGWUI-005 is made up.
 	ref := objects.Ref{Group: "apps", Kind: "Deployment", Namespace: "kgateway-system", Name: "kgateway"}
 	recorded := []offline.Recorded{{Install: "kgateway-system.kgateway", Code: "KGWUI-005",
 		Severity: health.SeverityError, Resource: &ref}}
@@ -586,12 +586,13 @@ func Example() {
 
 **What decides in v0.10.0.** Only two checks decide: KGWUI-005 (controller not ready) and the controller case of KGWUI-021 (rollout stuck). Both read the install's controller Deployment as captured. Every other check and case reads "could not check", and so does every check a downstream build adds. See the "Offline" line of each entry in [docs/findings.md](docs/findings.md).
 
-- **Clean capture only.** The two checks decide only when the bundle has no observable gap anywhere. A gap is, for example, a cut manifest, a member that does not decode, or two copies of one object that disagree. With any gap, both read "could not check" for every install, and `Result.Coverage` names the first gap.
+- **Clean capture only.** Both checks need an install the capture selected, with its controller Deployment read in full: in a complete Deployments list of its namespace, or as a read of that one object. They also decide only when the bundle has no observable gap. A gap is, for example, a cut manifest, a member that does not decode, or two copies of one object that disagree. Other installs left out of the capture (`InstallsOmitted`) are not a gap, and neither is a denied or failed read that wrote no copy. With a gap, both read "could not check" for every install, and `Result.Coverage` names the first gap found.
+- **Current status.** Both checks also need current Deployment status (`status.observedGeneration` equal to `metadata.generation`). For 005 only, `spec.replicas: 0` decides "scaled to 0" without it.
 - **Never healthy.** An offline install is at best `unknown`, because most checks could not check. Convergence is always `unknown`.
 - **No waiting.** The clock stays at the capture's end. A check that waits before it decides (a hold) never finishes waiting.
 - **Trust.** Offline results are only as trustworthy as the bundle's origin. A bundle crafted to deceive is out of scope.
 
-**Coverage.** A list can read complete only for workloads (Pods, Deployments, Services, EndpointSlices) and Namespaces. Events read at most "filtered". Gateway API resource kinds, the proxy inventory and CRD metadata are never complete in this release: their objects are seen, but a missing object proves nothing. `Result.Coverage` has a note for each gap.
+**Coverage.** A list can read complete only for workloads (Pods, Deployments, Services, EndpointSlices) and Namespaces. Events read at most "filtered". Usable Gateway API objects are kept, but their lists are never complete in this release, so a missing object proves nothing. The proxy inventory is a list that reads "not collected", and CRD metadata is only a coverage note; neither adds objects. `Result.Coverage` explains the gaps it found.
 
 **Comparison.** `offline.Compare` matches recorded findings to the recomputed ones on exact comparison keys. A recorded finding without comparison data matches on install, code and resource, for 005 and the controller 021 only.
 
@@ -599,10 +600,12 @@ func Example() {
 |---|---|
 | `changed` | Decided again with the same key, but another severity or reason. |
 | `cleared-offline` | The key was checked in this run and no finding remains. |
-| `undecided-offline` | Could not check, or the recorded finding cannot be matched safely. |
+| `undecided-offline` | Could not check; or no safe match; or a match with the same severity and no recorded reason to compare. |
 | `new-offline` | Decided now, but not recorded. |
 
-**Contract.** The tagged contract is `pkg/offline` and `frombundle.Input`. Other exported names these packages use, such as `health.Offline` or `install.Captured`, are wiring and can change in any release. [Design §4.3](docs/phases/bundle-library/design.md#43-wiring-not-contract) lists them.
+The same severity and reason is no difference, even when the facts shown have changed.
+
+**Contract.** The tagged contract is `pkg/offline`, `frombundle.Input`, the comparison keys and reason tokens, and what results and coverage mean. Existing types the offline API uses, such as `health.Finding`, `health.Severity` and `health.State`, keep their usual guarantees. The Go names in [design §4.3](docs/phases/bundle-library/design.md#43-wiring-not-contract), such as `health.Offline` or `install.Captured`, are wiring and can change in any release.
 
 ## Upgrading from kgateway-ui
 
@@ -622,12 +625,13 @@ Saved theme choices carry over. Finding codes keep the `KGWUI-` prefix, so API v
 
 ### v0.10.0: bundle library
 
-The UI, API, chart and binary do not change. Go importers get the following:
+The UI, API and chart do not change. The binary carries the #79 cache fix below. Go importers get the following:
 
 - **Offline runs.** New packages `pkg/offline` and `pkg/offline/frombundle` run the health checks on a support bundle: see [Offline runs (library)](#offline-runs-library). `offline.Discovery.Complete` says that a discovery lists every served group version, so a group version it leaves out is not served.
 - **Synced and Access agree (#79).** A snapshot reads each informer's state once per walk. `Synced` is true only when no required kind is still loading in that same snapshot.
 - **`cache.Access.NotCollected`.** A new field, set only offline. Positional literals such as `cache.Access{true, "", false}` no longer compile; literals with field names still do.
-- **Moved `cache` types.** `cache.Access`, `CRDMeta`, `EventFact`, `Fingerprint`, `KindPrint`, `ServiceFact`, `ServicePort`, `SlicePort` and `SliceFact` are now aliases of types in an internal package. Their fields do not change. Unkeyed literals of them draw a `go vet` warning, so write field names.
+- **Moved `cache` types.** `cache.Access`, `CRDMeta`, `EventFact`, `Fingerprint`, `KindPrint`, `ServiceFact`, `ServicePort`, `SlicePort` and `SliceFact` are now aliases of types in an internal package. Their fields do not change, except the new `Access.NotCollected`. Unkeyed literals of them draw a `go vet` warning, so write field names.
+- **Other new fields.** `engine.Config.Offline`, `health.Input.Offline`, `health.Report.Offline` and `health.Finding.Compare` break positional literals of those structs. Literals with field names still compile.
 - **Wiring.** `install.Captured` and the other names in [design §4.3](docs/phases/bundle-library/design.md#43-wiring-not-contract) are exported for the offline run only. They are not part of the contract and can change in any release.
 
 ### v0.9.2

@@ -55,7 +55,7 @@ func analyze(path string, recorded []offline.Recorded) (*offline.Result, []offli
 }
 
 func Example() {
-	// A KGWUI-005 from the check report in the bundle, decoded by the caller.
+	// Sample input: writer/clean's check report records no findings, so this KGWUI-005 is made up.
 	ref := objects.Ref{Group: "apps", Kind: "Deployment", Namespace: "kgateway-system", Name: "kgateway"}
 	recorded := []offline.Recorded{{Install: "kgateway-system.kgateway", Code: "KGWUI-005",
 		Severity: health.SeverityError, Resource: &ref}}
@@ -89,7 +89,7 @@ func Example() {
 
 // README:end
 
-// The README's offline example is the code above, character for character.
+// The go block in the README's "Offline runs (library)" section is the code above, character for character.
 func TestReadmeExample(t *testing.T) {
 	src, err := os.ReadFile("example_test.go")
 	if err != nil {
@@ -101,7 +101,11 @@ func TestReadmeExample(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !ok1 || !ok2 || !strings.Contains(string(readme), "```go\n"+strings.TrimSpace(code)+"\n```") {
-		t.Error("README.md does not hold the example between the README markers as one go block; copy it again")
+	_, section, ok3 := strings.Cut(string(readme), "\n## Offline runs (library)\n")
+	section, _, _ = strings.Cut(section, "\n## ")
+	_, block, ok4 := strings.Cut(section, "```go\n")
+	block, _, ok5 := strings.Cut(block, "\n```")
+	if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || block != strings.TrimSpace(code) {
+		t.Error("the go block of the README's Offline runs section differs from the example between the README markers; copy it again")
 	}
 }

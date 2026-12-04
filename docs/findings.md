@@ -130,7 +130,7 @@ For a kind the controller watches only with its experimental Gateway API feature
 
 **Fix.** Look at the controller Pods with `kubectl describe pod` and `kubectl logs`. Common causes are a crash loop, an image that cannot be pulled, and too little memory. KGWUI-019, 020 and 021 add detail on restarts, probes and rollouts.
 
-**Offline (bundles).** Decides from the controller Deployment as captured, on a clean capture whose Deployment status is current: `metadata.generation` above 0 and equal to `status.observedGeneration`. `spec.replicas: 0` decides "scaled to 0" from spec alone. Otherwise could not check.
+**Offline (bundles).** Decides from the controller Deployment as captured, for an install the capture selected, when the bundle has no observable gap (see [Offline runs](../README.md#offline-runs-library)) and the Deployment status is current: `metadata.generation` above 0 and equal to `status.observedGeneration`. `spec.replicas: 0` decides "scaled to 0" without current status. Otherwise could not check.
 
 ## KGWUI-006
 
@@ -399,7 +399,7 @@ It is raised when the controller is ready and objects have KGWUI-003 warnings fo
 
 **Fix.** Check the new Pods with `kubectl describe pod` and `kubectl rollout status`. Fix the image, config or resources that stop them, or roll back with `kubectl rollout undo`.
 
-**Offline (bundles).** The controller case decides from the controller Deployment as captured, on a clean capture whose Deployment status is current, when the install uses the built-in process source. Otherwise, and for every proxy Deployment, could not check.
+**Offline (bundles).** The controller case decides from the controller Deployment as captured, for an install the capture selected, when the bundle has no observable gap (see [Offline runs](../README.md#offline-runs-library)), the Deployment status is current and the install uses the built-in process source. Otherwise, and for every proxy Deployment, could not check.
 
 ## KGWUI-022
 

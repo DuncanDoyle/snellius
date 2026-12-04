@@ -27,14 +27,15 @@ func (h holding) Run(ctx health.RunContext) ([]health.Finding, health.CheckResul
 
 // reading is a downstream check that reads the holding check's output.
 type reading struct {
-	hold *[]*health.Hold
+	got *[]health.CheckResult
 }
 
 func (reading) Name() string            { return "downstream reader" }
 func (reading) Inputs() health.InputSet { return health.InputSet{Checks: []string{"downstream hold"}} }
 func (r reading) Run(ctx health.RunContext) ([]health.Finding, health.CheckResult) {
-	out, _ := ctx.Output("downstream hold")
-	*r.hold = append(*r.hold, out.Result.Hold)
+	if out, ok := ctx.Output("downstream hold"); ok {
+		*r.got = append(*r.got, out.Result)
+	}
 	return nil, health.CheckResult{Name: "downstream reader", OK: true, CollectedAt: ctx.Now}
 }
 
@@ -42,8 +43,8 @@ func (r reading) Run(ctx health.RunContext) ([]health.Finding, health.CheckResul
 // check; its dependants see no hold; the clock stays at the capture end (design §1, §13.2).
 func TestDownstreamHoldCouldNotCheck(t *testing.T) {
 	var seen []time.Time
-	var holds []*health.Hold
-	reg := extension.New(extension.WithChecks("DOWN-", holding{seen: &seen}, reading{hold: &holds}))
+	var got []health.CheckResult
+	reg := extension.New(extension.WithChecks("DOWN-", holding{seen: &seen}, reading{got: &got}))
 	in := plain(t, controller(1, 1), true)
 	for range 2 {
 		r, err := Run(t.Context(), in, Options{Registry: reg})
@@ -65,8 +66,14 @@ func TestDownstreamHoldCouldNotCheck(t *testing.T) {
 	if len(seen) != 2 || !seen[0].Equal(end) || !seen[1].Equal(end) {
 		t.Errorf("the check saw %v; want the capture end once per run", seen)
 	}
-	if len(holds) != 2 || holds[0] != nil || holds[1] != nil {
-		t.Errorf("the dependant saw holds %v; want none", holds)
+	// The dependant reads the rewritten output: could not check, with no hold.
+	if len(got) != 2 {
+		t.Fatalf("the dependant read the output %d times; want once per run", len(got))
+	}
+	for _, cr := range got {
+		if cr.OK || cr.Unavailable != health.AvailNotCollected || cr.Hold != nil {
+			t.Errorf("the dependant saw %+v; want not collected and no hold", cr)
+		}
 	}
 }
 
