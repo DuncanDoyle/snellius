@@ -118,17 +118,25 @@ func Build(c Clients, o Options, reg *extension.Registry) (Config, error) {
 	if o.DelegationEdgeCap < 0 {
 		return Config{}, fmt.Errorf("delegation edge cap %d must not be negative", o.DelegationEdgeCap)
 	}
-	if err := validate(o, reg); err != nil {
+	pinned, err := validate(o, reg)
+	if err != nil {
 		return Config{}, err
 	}
 	served, err := kinds.Resolve(c.Discovery, reg.Kinds)
 	if err != nil {
 		return Config{}, err
 	}
-	ec, err := EngineConfig(served, o, reg)
-	if err != nil {
+	// Pack collectors publish under their names; an extension must not take them.
+	for _, pc := range reg.PackCollectors(extension.CollectorEnv{}) {
+		if slices.ContainsFunc(reg.Collectors(), func(c extension.Collector) bool { return c.Name() == pc.Name() }) {
+			return Config{}, fmt.Errorf("collector name %q is reserved for a pack collector", pc.Name())
+		}
+	}
+	plat := platform.Kubernetes()
+	if err := reg.CheckCapabilities(plat.Capabilities); err != nil {
 		return Config{}, err
 	}
+	ec := engineConfig(served, pinned, plat, o, reg)
 	changes := trigger.New()
 	mon := kinds.NewMonitor(c.Discovery, reg.Kinds, served)
 	mon.OnChange = changes
@@ -153,16 +161,15 @@ func Build(c Clients, o Options, reg *extension.Registry) (Config, error) {
 	}, nil
 }
 
-// validate checks the registry, its check order and the pinned install.
-func validate(o Options, reg *extension.Registry) error {
+// validate checks the registry and its check order, and returns the parsed pinned install.
+func validate(o Options, reg *extension.Registry) (string, error) {
 	if err := reg.Err(); err != nil {
-		return err
+		return "", err
 	}
 	if err := health.ValidateOrder(reg.Checks); err != nil {
-		return err
+		return "", err
 	}
-	_, err := install.ParsePinned(o.Pinned)
-	return err
+	return install.ParsePinned(o.Pinned)
 }
 
 // Selectors are the controller Pod, Deployment and proxy Pod selectors of reg's detectors, as the cache watches them.
@@ -177,28 +184,28 @@ func Selectors(reg *extension.Registry) (pods, deployments, proxyPods []labels.S
 	return pods, deployments, proxyPods
 }
 
-// EngineConfig is the client-free part of Build: the engine configuration over
-// served kinds. Build adds the kinds monitor, collected values, triggers and
-// clock; an offline run adds its own. A zero MetricsInterval gives a kgateway
+// EngineConfig is the client-free engine configuration over served kinds, for a
+// caller without clients such as an offline run. It validates o and reg as
+// Build does, without the collectors. A zero MetricsInterval gives a kgateway
 // install no default scope verifier.
 func EngineConfig(served []kinds.Served, o Options, reg *extension.Registry) (engine.Config, error) {
 	if o.DelegationEdgeCap < 0 {
 		return engine.Config{}, fmt.Errorf("delegation edge cap %d must not be negative", o.DelegationEdgeCap)
 	}
-	if err := validate(o, reg); err != nil {
+	pinned, err := validate(o, reg)
+	if err != nil {
 		return engine.Config{}, err
-	}
-	pinned, _ := install.ParsePinned(o.Pinned) // validate checked it
-	// Pack collectors publish under their names; an extension must not take them.
-	for _, pc := range reg.PackCollectors(extension.CollectorEnv{}) {
-		if slices.ContainsFunc(reg.Collectors(), func(c extension.Collector) bool { return c.Name() == pc.Name() }) {
-			return engine.Config{}, fmt.Errorf("collector name %q is reserved for a pack collector", pc.Name())
-		}
 	}
 	plat := platform.Kubernetes()
 	if err := reg.CheckCapabilities(plat.Capabilities); err != nil {
 		return engine.Config{}, err
 	}
+	return engineConfig(served, pinned, plat, o, reg), nil
+}
+
+// engineConfig is the engine configuration Build and EngineConfig share, over
+// validated options. Build adds the kinds monitor, collected values, triggers and clock.
+func engineConfig(served []kinds.Served, pinned string, plat platform.Info, o Options, reg *extension.Registry) engine.Config {
 	// Each pack's checks are listed once; HooksFor runs several times per install and compute.
 	var mu sync.Mutex
 	checksFor := map[string][]health.Check{}
@@ -239,5 +246,5 @@ func EngineConfig(served []kinds.Served, o Options, reg *extension.Registry) (en
 		},
 		ClassOnly: o.ClassOnlyInstalls,
 		// The other bounds stay zero: the walker gives each its default.
-		DelegationBounds: computed.Bounds{Edges: o.DelegationEdgeCap}}, nil
+		DelegationBounds: computed.Bounds{Edges: o.DelegationEdgeCap}}
 }
