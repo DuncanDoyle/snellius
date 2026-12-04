@@ -1929,10 +1929,12 @@ Measured on the reference machine, 5 runs per world:
 - Three domains stay apart: the resource bound (`-n`, never a filter), per-input listing domains, and per-install discovery scope.
 - A manifest is whole only when every omission counter (including `WorkloadNamespacesOmitted`, `InstallsOmitted` and the discovery-scope counters) is 0, `MemberLimit` is present with no refusals, it is not truncated, finalization is `complete`, and `Metadata(ManifestFile).Clipped` is false.
 - Complete in `v0.2.1`: a validated workload `List` file per namespace; Namespaces only for a proven population; a resource kind with at least one record, all usable, in a whole manifest with the `resources` collector `ok`; proxy Pods when the inventory is valid, `ok`, reconciled with the listed replicas, and only in its own domain.
-- Discovery maps client-free to served, absent or unknown per group version; unknown kinds stay in the served list with lists not collected.
+- Discovery maps client-free to served, absent or unknown per group version. The engine resolver falls back per resource within an answered group version, as `kinds.Resolve` does; unknown kinds stay in the served list with lists not collected and lower-version objects visible. The reference Catalog is built separately, with unknown groups unknown (r3, review N6).
 - A not-collected input gives `AvailNotCollected`, not KGWUI-008.
+- (r3, review N5) Every observation keeps its source and list. Two observations of one object with the same UID and `resourceVersion` are one object; otherwise the object is conflicted and every branch that touches it reads "could not check". An observation from another read never enters a population that a different list declared complete. Workload list items must have the expected kind, namespace, a name and a UID, without duplicates.
+- (r3, review N2) Decide-now branches rely only on ownership edges proven by named observations: install, GatewayClass, Gateway, ListenerSet, direct route parent, namespace membership in the discovery scope, and a time join. Delegation edges are not proven in this release.
 
-**Alternatives:** treat a served registry kind as empty when the `resources` collector is `ok` (relies on writer behaviour the bundle does not record; open question 1); read the recorded "cluster access" result (mixes capture-time evidence into the recompute).
+**Alternatives:** treat a served registry kind as empty when the `resources` collector is `ok` (relies on writer behaviour the bundle does not record; open question 1); read the recorded "cluster access" result (mixes capture-time evidence into the recompute); keep the last observation of a duplicated object (hides disagreement).
 
 **Consequences:** On `v0.2.1` bundles, conclusions over kinds with no objects read "could not check". Design §11 proposes list outcomes to kgwctl.
 
@@ -1941,7 +1943,7 @@ Measured on the reference machine, 5 runs per world:
 
 **Context:** Holds and grace periods decide over time; history branches count growth or Event deltas. r1 classified results after `Compute` and exported the raw model, so a renderer could show green where the result said "could not check". r1's four check classes did not describe real branches.
 
-**Decision:** An offline run fixes `Now` and the clock at the manifest end, uses a fresh engine and computes once. `engine.Config.Offline` carries offline mode into `health.Evaluate`. Each registered check has an unexported branch matrix entry: decide-now or could-not-check, with prerequisite, positive evidence and unknown path. A decide-now branch marks the subjects it assessed. Any could-not-check branch, any check without an entry (every downstream check), and any pending or holding result never reads clean, and the roll-up never reads an offline install as healthy. No raw model is exported.
+**Decision:** An offline run fixes `Now` and the clock at the manifest end, uses a fresh engine and computes once. `engine.Config.Offline` carries offline mode into `health.Evaluate`. Each registered check has an unexported branch matrix entry: decide-now or could-not-check, with prerequisite, positive evidence and unknown path. A decide-now branch marks the subjects it assessed. Any could-not-check branch, any check without an entry (every downstream check), and any pending or holding result never reads clean, and the roll-up never reads an offline install as healthy. No raw model is exported. (r3) The fail-closed rewrite applies per branch inside `health.Evaluate`, before comparison and roll-up, also where live code returns OK with no findings (`backend status` on an empty Backend set, `status progress` without 003 warnings, a fresh 024 release state).
 
 **Alternatives:** classify after `Compute` (two assessments); export the class metadata for downstream checks (unsettled; no consumer needs it); use creation times as first sight (not proof for a hold).
 
@@ -1952,7 +1954,7 @@ Measured on the reference machine, 5 runs per world:
 
 **Context:** A bundle holds the check report from capture time, in kgwctl's schema. r1 cleared a recorded finding when its check decided as a whole, but one check can decide one branch or subject and not another (KGWUI-024 `withheld` and `released`; KGWUI-023 with a missing route list). Finding IDs rank siblings, so an ID can move to another condition.
 
-**Decision:** Recorded and recomputed findings stay in separate lists. Matching uses a comparison key: install, code, branch, subject and a meaning key, computed before IDs are ranked (`health.Finding.CompareKey`). Equality is severity plus a reason token. A recorded finding clears only when the run assessed its branch and subject with complete inputs. A recorded entry without enough identity is undecided, never cleared; legacy reports match on code and resource only where design §8.1 says so. The caller supplies recorded findings; `Difference` links an undecided entry to its `Unestablished` entry.
+**Decision:** Recorded and recomputed findings stay in separate lists. Matching uses a comparison key: install, code, branch, subject and a meaning key, computed before IDs are ranked. Equality is severity plus a reason token. (r3, reviews N3, N7) The producing branch sets both as explicit fields (`health.Finding.Compare`), never parsed from rendered text; 021 keys on the live subjects (the controller Deployment, or the Gateway for proxy rollouts). KGWUI-004 clears only with proof that the recorded parent no longer qualifies, because the live assignment emits only the first matching parent. A recorded finding clears only when the run assessed its branch and subject with complete inputs. A recorded entry without enough identity is undecided, never cleared; legacy reports match on code and resource only where design §8.1 says so. The caller supplies recorded findings; `Difference` links an undecided entry to its `Unestablished` entry.
 
 **Alternatives:** match on finding ID (moves between siblings); check-wide clearing (r1); Snellius parses kgwctl's report (couples Snellius to another tool's schema).
 
@@ -1963,11 +1965,11 @@ Measured on the reference machine, 5 runs per world:
 
 **Context:** Checks join metrics with objects. In `v0.2.1`, `capturedAt` is staging time, not read time. A usable scrape can still be incomplete evidence: a missing Pod, or a missing signal family.
 
-**Decision:** A metrics negative decides only when every expected ready controller Pod (joined by namespace, Pod and UID to the inventory) has a usable value with the signal present, and the capture span is within the tolerance, 30 s by default. A missing or reversed capture time proves nothing. A positive value decides on its own. Design §11 proposes, as one `cross-repo` issue after owner approval: list outcomes per kind and namespace that keep `denied`, read windows per list and item, comparison keys in the check report, and typed recorded findings. `offline.List` and `PodText` already carry an `Observed` window, so those fields need no new input shape.
+**Decision:** (r3, review N4) Only a KGWUI-024 positive decides: a `warm_withheld` sample above 0 from a usable `metrics.txt` of a controller Pod joined to the inventory by namespace, Pod and UID; Gateway labels that name a Gateway owned by a proven install, created at or before the manifest start (a later Gateway may be a same-name replacement); a `capturedAt` inside `[Start, End]`; and a capture span within the tolerance, 30 s by default. The negative reads "could not check": upstream deletes zero series, and the parser treats any per-client family or `build_info` as presence. Design §11 proposes, as one `cross-repo` issue after owner approval: list outcomes with list IDs that keep `denied`, read windows per list and item, comparison data (key and reason) in the check report, and typed recorded findings. `offline.List`, `Observation` and `PodText` already carry an `Observed` window, so those fields need no new input shape.
 
-**Alternatives:** trust `capturedAt` as read time (it is not); never join offline (KGWUI-024's acceptance case could not pass).
+**Alternatives:** trust `capturedAt` as read time (it is not); decide the negative when every expected Pod has a usable value (r2; vacuous with no ready Pods, and a scrape without the series proves nothing).
 
-**Consequences:** Long captures and missing scrapes leave KGWUI-024's negative undecided.
+**Consequences:** A recorded 024 is never cleared in this release.
 
 ## D-156 — `walk` observes each informer's access once (2026-12-04, snellius#79)
 **Status:** proposed (kgwctl request); amended in r2 after review #13
@@ -1980,13 +1982,13 @@ Measured on the reference machine, 5 runs per world:
 
 **Consequences:** Ships in `v0.10.0`. Tests: a flipping `HasSynced`; a scoped or multi-selector input with one denied and one loading informer; list mode with a failed required informer; `Snapshot` and `Fingerprint` each on their own walk.
 
-## D-157 — `v0.10.0` decides only what the branch matrix proves (2026-12-04, bundle library design r2)
-**Status:** proposed (parent ruling, 2026-12-04, after `phases/bundle-library/reviews/design-codex.md`)
+## D-157 — `v0.10.0` decides only what the branch matrix proves (2026-12-04, bundle library design r2, amended r3)
+**Status:** proposed (parent ruling, 2026-12-04, after `phases/bundle-library/reviews/design-codex.md`; amended after `reviews/design-codex-r2.md`)
 
-**Context:** The design review found branches r1 had not modelled: KGWUI-001's restart hold, KGWUI-011 and 012's computed triggers, KGWUI-016's verifier path, KGWUI-022's suppression, KGWUI-008's other producers, KGWUI-002 from `backend status`, KGWUI-018's dependency on held entries. Modelling all of them would delay kgwctl 4c.4.
+**Context:** The design review found branches r1 had not modelled: KGWUI-001's restart hold, KGWUI-011 and 012's computed triggers, KGWUI-016's verifier path, KGWUI-022's suppression, KGWUI-008's other producers, KGWUI-002 from `backend status`, KGWUI-018's dependency on held entries. The re-review then showed that object presence cannot assess 002, 014 or 017: the live code skips missing, stale, pending and ineligible status blocks.
 
-**Decision:** Only branches whose offline semantics the matrix proves decide in `v0.10.0`: at minimum kgwctl 4c.4's acceptance set (KGWUI-004, 023 as corroborated, 024's withheld branch), plus the instant branches 002 (resource status), 005, 014, 017 and 021. Every other branch, KGWUI-018 included, reads "could not check". The matrix still lists every registered check and branch, each with its prerequisite and positive evidence.
+**Decision:** Only these decide in `v0.10.0`: KGWUI-004; KGWUI-023 as corroborated, not established; KGWUI-024's positive withheld signal (the negative reads could not check); KGWUI-005, based on the controller Deployment; KGWUI-021 with its live guards. Every other branch reads "could not check", including 002, 014, 017 and 018. The matrix still lists every registered check and branch, with its prerequisite, positive evidence, and what promotion needs. For 002, 014 and 017 that is assessment of the exact current block (listener, route parent or policy ancestor entry, current for the generation, written by the install's controller, through the pack's policy predicates, with proven ownership; for 017 also a complete peer population). The "cleared offline" acceptance case uses 005.
 
-**Alternatives:** model every branch now (r1's direction; slower and riskier); decide only the acceptance set (drops instant status findings the matrix proves cheaply).
+**Alternatives:** model every branch now (r1's direction; slower and riskier); keep 002, 014 and 017 on object presence (r2; can falsely clear a listener finding after a generation change).
 
 **Consequences:** Promoting a branch later is additive: a matrix row, its tests and a release note. Narrowing what decides is a decision entry.

@@ -6,18 +6,19 @@ Base: 91e7d1c
 Author: anthropic (claude-opus-5-5) wrote the design and plan; the code author is recorded when implementation starts
 Advisory: none
 Docs: docs/phases/bundle-library/
-Status: design and plan r2 on branch `duncandoyle/bundleLibrary` (D-150 … D-157, proposed). The Codex design review (reviews/design-codex.md, 13 findings) is accepted in full by the parent session and taken in r2, with the parent ruling D-157. Waiting on owner approval; no code before approval. Phase 9's design is pending owner approval on its own branch (`duncandoyle/phase9Design`, `6bdfd5d`; D-139 … D-147, edge E17); this file tracks the bundle library until that branch merges.
+Status: design and plan r3 on branch `duncandoyle/bundleLibrary` (D-150 … D-157, proposed). The Codex design review (reviews/design-codex.md, 13 findings) was taken in r2; the re-review (reviews/design-codex-r2.md, N1–N8) in r3, with the amended parent ruling D-157. Waiting on owner approval; no code before approval. Phase 9's design is pending owner approval on its own branch (`duncandoyle/phase9Design`, `6bdfd5d`; D-139 … D-147, edge E17); this file tracks the bundle library until that branch merges.
 
 ### Queue
 - [x] Q0a cross-model design review (reviews/design-codex.md): 13 findings accepted; r2 written
-- [ ] Q0 owner approval of design r2 and plan (incl. the four open questions, design §17) ← CURRENT
+- [x] Q0b re-review (reviews/design-codex-r2.md): N1–N8 accepted; r3 written
+- [ ] Q0 owner approval of design r3 and plan (incl. the five open questions, design §17) ← CURRENT
 - [ ] Q1 (step 1) snellius#79: `walk` observes each informer's access once (D-156)
 - [ ] Q2 (step 2) transforms to `internal/cachefacts`; `Access.NotCollected`, `ModeOffline`, `AvailNotCollected`
-- [ ] Q3 (step 3) vertical slice: assembly → engine in offline mode → compare, on `writer/clean`
-- [ ] Q4 (step 4) `frombundle` coverage, every conformance fixture plus three built cases
-- [ ] Q5 (step 5) decide-now status branches 002, 014, 017, 005 with comparison keys
+- [ ] Q3 (step 3) vertical slice with KGWUI-005: assembly → engine in offline mode → compare, on `writer/clean`
+- [ ] Q4 (step 4) `frombundle` coverage only: every conformance fixture plus six built cases
+- [ ] Q5 (step 5) KGWUI-021 (controller and proxy) and the ownership edges
 - [ ] Q6 (step 6) KGWUI-004 and 023 with assessed subjects
-- [ ] Q7 (step 7) KGWUI-024 withheld branch with the expected-Pod rule
+- [ ] Q7 (step 7) KGWUI-024 positive only
 - [ ] Q8 (step 8) remaining tests; README offline example, findings and documentation notes
 - [ ] Q9 phase review, close, release gate, tag `v0.10.0`, program E16 update, kgwctl notice
 
