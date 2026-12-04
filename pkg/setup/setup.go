@@ -118,13 +118,7 @@ func Build(c Clients, o Options, reg *extension.Registry) (Config, error) {
 	if o.DelegationEdgeCap < 0 {
 		return Config{}, fmt.Errorf("delegation edge cap %d must not be negative", o.DelegationEdgeCap)
 	}
-	if err := reg.Err(); err != nil {
-		return Config{}, err
-	}
-	if err := health.ValidateOrder(reg.Checks); err != nil {
-		return Config{}, err
-	}
-	pinned, err := install.ParsePinned(o.Pinned)
+	pinned, err := validate(o, reg)
 	if err != nil {
 		return Config{}, err
 	}
@@ -142,6 +136,7 @@ func Build(c Clients, o Options, reg *extension.Registry) (Config, error) {
 	if err := reg.CheckCapabilities(plat.Capabilities); err != nil {
 		return Config{}, err
 	}
+	ec := engineConfig(served, pinned, plat, o, reg)
 	changes := trigger.New()
 	mon := kinds.NewMonitor(c.Discovery, reg.Kinds, served)
 	mon.OnChange = changes
@@ -149,19 +144,68 @@ func Build(c Clients, o Options, reg *extension.Registry) (Config, error) {
 	if err := mon.Refresh(); err != nil {
 		slog.Warn("listing served kinds failed; refs are explained from the controller's message", "err", err)
 	}
-	var podSel, depSel, proxySel []labels.Selector
-	for _, d := range reg.Detectors {
-		podSel = append(podSel, d.ControllerPodSelector()) // Pods may lack the Deployment's component label
-		depSel = append(depSel, d.ControllerSelector(), d.ProxySelector())
-		if pd, ok := d.(install.ProxyPodDetector); ok {
-			proxySel = append(proxySel, pd.ProxyPodSelector())
-		}
-	}
+	podSel, depSel, proxySel := Selectors(reg)
 	now := time.Now
 	if o.Clock != nil {
 		now = o.Clock.Now
 	}
 	collected := collect.New(changes, now)
+	ec.KindsChange, ec.Catalog, ec.Collected, ec.Triggers, ec.Clock = mon.Change, mon.Catalog, collected.Snapshot, changes, o.Clock
+	return Config{
+		Cache: cache.Config{Dynamic: c.Dynamic, Kube: c.Kube, Served: served, PodSelectors: podSel, DeploymentSelectors: depSel,
+			ProxyPodSelectors: proxySel, Events: !o.NoEvents, CRDs: !o.NoCRDs, Endpoints: !o.NoEndpoints, Metadata: c.Metadata, Changes: changes, Now: now},
+		Engine:    ec,
+		Kinds:     mon,
+		Changes:   changes,
+		Collected: collected,
+	}, nil
+}
+
+// validate checks the registry and its check order, and returns the parsed pinned install.
+func validate(o Options, reg *extension.Registry) (string, error) {
+	if err := reg.Err(); err != nil {
+		return "", err
+	}
+	if err := health.ValidateOrder(reg.Checks); err != nil {
+		return "", err
+	}
+	return install.ParsePinned(o.Pinned)
+}
+
+// Selectors are the controller Pod, Deployment and proxy Pod selectors of reg's detectors, as the cache watches them.
+func Selectors(reg *extension.Registry) (pods, deployments, proxyPods []labels.Selector) {
+	for _, d := range reg.Detectors {
+		pods = append(pods, d.ControllerPodSelector()) // Pods may lack the Deployment's component label
+		deployments = append(deployments, d.ControllerSelector(), d.ProxySelector())
+		if pd, ok := d.(install.ProxyPodDetector); ok {
+			proxyPods = append(proxyPods, pd.ProxyPodSelector())
+		}
+	}
+	return pods, deployments, proxyPods
+}
+
+// EngineConfig is the client-free engine configuration over served kinds, for a
+// caller without clients such as an offline run. It validates o and reg as
+// Build does, without the collectors. A zero MetricsInterval gives a kgateway
+// install no default scope verifier.
+func EngineConfig(served []kinds.Served, o Options, reg *extension.Registry) (engine.Config, error) {
+	if o.DelegationEdgeCap < 0 {
+		return engine.Config{}, fmt.Errorf("delegation edge cap %d must not be negative", o.DelegationEdgeCap)
+	}
+	pinned, err := validate(o, reg)
+	if err != nil {
+		return engine.Config{}, err
+	}
+	plat := platform.Kubernetes()
+	if err := reg.CheckCapabilities(plat.Capabilities); err != nil {
+		return engine.Config{}, err
+	}
+	return engineConfig(served, pinned, plat, o, reg), nil
+}
+
+// engineConfig is the engine configuration Build and EngineConfig share, over
+// validated options. Build adds the kinds monitor, collected values, triggers and clock.
+func engineConfig(served []kinds.Served, pinned string, plat platform.Info, o Options, reg *extension.Registry) engine.Config {
 	// Each pack's checks are listed once; HooksFor runs several times per install and compute.
 	var mu sync.Mutex
 	checksFor := map[string][]health.Check{}
@@ -176,7 +220,7 @@ func Build(c Clients, o Options, reg *extension.Registry) (Config, error) {
 		return cs
 	}
 	verifier := reg.Verifier
-	if verifier == nil {
+	if verifier == nil && o.MetricsInterval > 0 {
 		// A mismatch must outlast two collections before it is reported (design §4.4).
 		verifier = scopeverify.NewManagedCountVerifier(2 * o.MetricsInterval)
 	}
@@ -187,27 +231,20 @@ func Build(c Clients, o Options, reg *extension.Registry) (Config, error) {
 		}
 		return im.Verifier
 	}
-	return Config{
-		Cache: cache.Config{Dynamic: c.Dynamic, Kube: c.Kube, Served: served, PodSelectors: podSel, DeploymentSelectors: depSel,
-			ProxyPodSelectors: proxySel, Events: !o.NoEvents, CRDs: !o.NoCRDs, Endpoints: !o.NoEndpoints, Metadata: c.Metadata, Changes: changes, Now: now},
-		Engine: engine.Config{Served: served, KindsChange: mon.Change, Catalog: mon.Catalog, Detectors: reg.Detectors, Scope: reg.Scope,
-			Verifier: verifier, Checks: reg.Checks, Pinned: pinned, Platform: plat,
-			ProxyMode: reg.ProxyMode, RulesFor: reg.RulesFor, Process: reg.Process, Collected: collected.Snapshot,
-			HooksFor: func(i install.Install) engine.Hooks {
-				im := reg.ImplFor(i)
-				rules := im.RulesFor
-				if rules == nil {
-					rules = noRuleSet
-				}
-				return engine.Hooks{Scope: im.Scope, Settings: im.Settings, RulesFor: rules, Version: im.Version, Reported: im.Reported,
-					ExperimentalOnly: im.ExperimentalOnly, Checks: checks(i.Impl), Conditions: im.Conditions,
-					Verifier: verifierFor(i, im), Process: im.Process, ProxyMode: im.ProxyMode, PolicyInterpreter: im.PolicyInterpreter}
-			},
-			Triggers: changes, Clock: o.Clock, ClassOnly: o.ClassOnlyInstalls,
-			// The other bounds stay zero: the walker gives each its default.
-			DelegationBounds: computed.Bounds{Edges: o.DelegationEdgeCap}},
-		Kinds:     mon,
-		Changes:   changes,
-		Collected: collected,
-	}, nil
+	return engine.Config{Served: served, Detectors: reg.Detectors, Scope: reg.Scope,
+		Verifier: verifier, Checks: reg.Checks, Pinned: pinned, Platform: plat,
+		ProxyMode: reg.ProxyMode, RulesFor: reg.RulesFor, Process: reg.Process,
+		HooksFor: func(i install.Install) engine.Hooks {
+			im := reg.ImplFor(i)
+			rules := im.RulesFor
+			if rules == nil {
+				rules = noRuleSet
+			}
+			return engine.Hooks{Scope: im.Scope, Settings: im.Settings, RulesFor: rules, Version: im.Version, Reported: im.Reported,
+				ExperimentalOnly: im.ExperimentalOnly, Checks: checks(i.Impl), Conditions: im.Conditions,
+				Verifier: verifierFor(i, im), Process: im.Process, ProxyMode: im.ProxyMode, PolicyInterpreter: im.PolicyInterpreter}
+		},
+		ClassOnly: o.ClassOnlyInstalls,
+		// The other bounds stay zero: the walker gives each its default.
+		DelegationBounds: computed.Bounds{Edges: o.DelegationEdgeCap}}
 }

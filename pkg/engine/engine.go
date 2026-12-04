@@ -95,6 +95,8 @@ type Config struct {
 	// NoMemo turns per-check memoization off, so every check runs on every
 	// recompute (tests compare against it).
 	NoMemo bool
+	// Offline, if set, evaluates every install in offline mode (bundle library design §6.1); nil is live.
+	Offline *health.Offline
 }
 
 // Hooks are one install's pack hooks (extension.Impl). A nil Scope assumes all
@@ -484,7 +486,7 @@ func (e *Engine) compute() *Published {
 		rep := health.Evaluate(health.Input{Install: res, Owned: owned, Assignment: asg, Snapshot: snap, Served: served, KindsChange: kc, Catalog: cat,
 			FirstSeen: firstSeen, Verify: ver, Now: now, Platform: e.cfg.Platform, ProxyMode: mode,
 			Computed: views[i], Views: e.decode, Process: proc, GatewayAPI: gatewayAPI(r.sel), Rules: r.sel, Conditions: &r.conds,
-			PolicyInterpreter: interp}, r.checks, rt)
+			PolicyInterpreter: interp, Offline: e.cfg.Offline}, r.checks, rt)
 		if !rep.Next.IsZero() {
 			next.add(rep.Next, false) // a grace end or a check's WakeAt
 		}

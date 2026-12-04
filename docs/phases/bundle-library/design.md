@@ -153,6 +153,11 @@ The caller reads the archive with `kgwbundle.Read`. The error is for a programmi
 - `health.Input.Offline` and `engine.Config.Offline` (`*health.Offline`); the engine builds `health.Input` (`pkg/engine/engine.go:484`).
 - `health.AvailNotCollected`.
 - `health.Finding.Compare *health.CompareData` (`json:"-"`): comparison key and reason token (§8.1), set by the producing branch before IDs are ranked.
+- `health.Offline` and its `Controllers` (`map[types.UID]objects.Ref`): the identified controller Deployments, each UID with its Deployment (§6.2).
+- `health.Report.Offline *health.OfflineReport` (`json:"-"`), nil live: the assessed keys and per-branch outcomes `pkg/offline` reads.
+- `health.OfflineReport` and `health.OfflineBranch`: the types of that report.
+- `setup.EngineConfig`: the client-free engine configuration Build and an offline run share (§6.1).
+- `setup.Selectors`: the detectors' Pod, Deployment and proxy Pod selectors, for the cache and for offline selection.
 
 ## 5. Coverage (D-152)
 
@@ -234,7 +239,7 @@ Every registered check (`pkg/health/checks.go:27-30`), in run order.
 | backend endpoints | 023 | could not check | — | see §7.3 |
 | withheld config | 024 · withheld, released | could not check | — | see §7.3 |
 | cluster access, served kinds, controller scope | 008 | could not check | — | coverage notes replace it |
-| resource status | 002, 003, 011 (declared), 013, 014, 015, 016 (status), 017 | could not check | — | see §7.3 |
+| resource status | 002, 003, 011 (declared, computed and orphan), 013, 014, 015, 016 (status and computed), 012 (policy-target verifier), 017 | could not check | — | see §7.3 |
 | gateway proxies | 006, 010 | could not check | — | grace; proxy Deployment per Gateway |
 | xDS rejects | 001 gauge; 001 growth (history, `xds.go:154`); restart hold (`xds.go:147`); 008 unavailable or stale (`xds.go:126-135`) | could not check | — | — |
 | gateway ownership | 009 | could not check | — | — |
@@ -243,7 +248,7 @@ Every registered check (`pkg/health/checks.go:27-30`), in run order.
 | restarts, probes | 019, 020 | could not check | — | history |
 | version skew | 022 | could not check | — | settle suppression (`skew.go:85`) |
 | proxy stats | 025, 026 | could not check | — | — |
-| computed views | 012; 011 computed and orphan; 016 computed | could not check | — | persistence and `Mature` |
+| computed views | 012 | could not check | — | persistence and `Mature` |
 | status progress | 018 | could not check | — | — |
 
 ### 7.3 Promotion requirements (kept from the r2 and r3 reviews)
