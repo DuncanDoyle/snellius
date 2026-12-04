@@ -7,6 +7,7 @@ Each entry says:
 - **Cause**: what raises the finding, and its severity.
 - **Evidence**: what the finding page shows.
 - **Fix**: what you can do about it.
+- **Offline (bundles)**: what the check does when it runs on a kgwctl support bundle, with no cluster (see [Offline runs](../README.md#offline-runs-library)). "Could not check" means it never raises, clears or passes the finding offline.
 
 Some findings, or parts of their evidence, are computed by the UI, not reported by the controller. The entry says so, and the finding page labels them "Computed". The controller's status always wins: a computed finding is a hint you can check.
 
@@ -48,6 +49,8 @@ Routes, ListenerSets and policies whose own status is green for this Gateway car
 
 If the controller metrics cannot be read, the UI raises KGWUI-008 for the `xDS rejects` check instead, and the install reads unknown.
 
+**Offline (bundles).** Could not check offline.
+
 ## KGWUI-002
 
 `condition-false` · error, warning or info · status
@@ -75,6 +78,8 @@ kgateway 2.5 controllers write `TargetNotFound` for a missing policy target, and
 
 **Fix.** Read the condition's message in the detail. It is the controller's own text and usually names the field. Correct that field. The finding clears when the controller writes a new status.
 
+**Offline (bundles).** Could not check offline.
+
 ## KGWUI-003
 
 `route-unattached` · info, then warning · status
@@ -101,6 +106,8 @@ For a kind the controller watches only with its experimental Gateway API feature
 3. If many objects have this finding at once, see KGWUI-018.
 4. For a policy with no ancestor, check its targets. When every target is missing, KGWUI-016 replaces this finding.
 
+**Offline (bundles).** Could not check offline.
+
 ## KGWUI-004
 
 `namespace-not-watched` · warning · discovery scope
@@ -111,6 +118,8 @@ For a kind the controller watches only with its experimental Gateway API feature
 
 **Fix.** Label the route's namespace so the controller's selector matches it, or change the selector. If the route should not attach here, remove the parentRef.
 
+**Offline (bundles).** Could not check offline.
+
 ## KGWUI-005
 
 `controller-not-ready` · error · Deployments, Pods
@@ -120,6 +129,8 @@ For a kind the controller watches only with its experimental Gateway API feature
 **Evidence.** Ready over desired replicas. From the Pods: the waiting reason, such as `CrashLoopBackOff`, and how the last container ended, such as `OOMKilled`. The UI never reads the termination message, as it can hold log text.
 
 **Fix.** Look at the controller Pods with `kubectl describe pod` and `kubectl logs`. Common causes are a crash loop, an image that cannot be pulled, and too little memory. KGWUI-019, 020 and 021 add detail on restarts, probes and rollouts.
+
+**Offline (bundles).** Decides from the controller Deployment as captured, on a clean capture whose Deployment status is current: `metadata.generation` above 0 and equal to `status.observedGeneration`. `spec.replicas: 0` decides "scaled to 0" from spec alone. Otherwise could not check.
 
 ## KGWUI-006
 
@@ -138,6 +149,8 @@ A self-managed Gateway raises KGWUI-010 instead.
 
 **Fix.** Check the proxy Pods with `kubectl describe pod`. When the Deployment is missing, the deployer could not create it: read the deployer errors or the controller log, and check the Gateway's GatewayParameters. When several Deployments match, remove the one the controller does not own.
 
+**Offline (bundles).** Could not check offline.
+
 ## KGWUI-007
 
 `scope-mismatch` · warning · controller metrics
@@ -147,6 +160,8 @@ A self-managed Gateway raises KGWUI-010 instead.
 **Evidence.** The namespace, the resource, and both counts.
 
 **Fix.** Compare the controller's `discoveryNamespaceSelectors` with the scope on the install page ("N of M namespaces"), and check the namespace's labels. When the controller dropped metric updates, the gauge is wrong until the controller restarts. The UI then raises KGWUI-008 instead of this finding.
+
+**Offline (bundles).** Could not check offline.
 
 ## KGWUI-008
 
@@ -169,6 +184,8 @@ A self-managed Gateway raises KGWUI-010 instead.
 - Served kinds changed: restart the UI.
 - Metrics: the UI scrapes the controller Pods on port 9092. Check that no NetworkPolicy blocks it.
 
+**Offline (bundles).** Could not check offline.
+
 ## KGWUI-009
 
 `ambiguous-ownership` · warning · GatewayClasses, scope
@@ -179,6 +196,8 @@ A self-managed Gateway raises KGWUI-010 instead.
 
 **Fix.** Give each controller its own GatewayClass controller name, or make their watched namespaces disjoint.
 
+**Offline (bundles).** Could not check offline.
+
 ## KGWUI-010
 
 `self-managed-proxy` · info · GatewayParameters
@@ -188,6 +207,8 @@ A self-managed Gateway raises KGWUI-010 instead.
 **Evidence.** None beyond the Gateway.
 
 **Fix.** Nothing to fix. Check the proxy's readiness where you run it.
+
+**Offline (bundles).** Could not check offline.
 
 ## KGWUI-011
 
@@ -205,6 +226,8 @@ The UI computes delegation with the rules of the controller's version. While the
 
 **Fix.** Make the child's matches fit inside the parent's, or fix the child's parentRefs to permit the parent. The parent route's Delegation tab shows what each ref selects and why.
 
+**Offline (bundles).** Could not check offline.
+
 ## KGWUI-012
 
 `computed-view-disagrees` · warning · computed by the UI
@@ -219,6 +242,8 @@ The UI computes delegation with the rules of the controller's version. While the
 **Evidence.** What the UI computed, what the controller reports, and the rule set used. For delegation, the match the ancestor delegated under.
 
 **Fix.** The controller's status is what counts. If the controller is right, the UI's rule set does not match this controller version; report it to the UI project with the detail. If the UI is right, the status may be stale: see KGWUI-003 and KGWUI-018.
+
+**Offline (bundles).** Could not check offline.
 
 ## KGWUI-013
 
@@ -241,6 +266,8 @@ When the Service exists and has exactly one port, the page suggests the ref with
 
 A route that delegates, or is a delegation child, gets no suggested fix: the condition cannot be tied to one of its refs. The fix sets only group, kind, name and namespace; keep the port and other fields. The UI never applies it.
 
+**Offline (bundles).** Could not check offline.
+
 ## KGWUI-014
 
 `ref-not-permitted` · error · status
@@ -260,6 +287,8 @@ When that one ref's group serves no such kind, the page suggests the corrected g
 
 There is no suggested grant for a route that delegates or is a delegation child, because a delegation cycle also reads `RefNotPermitted`. Nor is there one for a listener whose CA refs may come from a ListenerPolicy, or for a ListenerSet listener whose Gateway is not in this install or sets CA refs. For kgateway's own ref fields, such as policy and extension refs, follow the controller's message.
 
+**Offline (bundles).** Could not check offline.
+
 ## KGWUI-015
 
 `rule-replaced` · error · status
@@ -274,6 +303,8 @@ There is no suggested grant for a route that delegates or is a delegation child,
 - After a rule has been replaced (not dropped) for 10 minutes, a hint: some versions keep the rule replaced until the controller restarts.
 
 **Fix.** Fix what the message names, often a policy the rule uses. If the cause was temporary, such as an identity provider outage, and the rule stays replaced, restart the controller.
+
+**Offline (bundles).** Could not check offline.
 
 ## KGWUI-016
 
@@ -295,6 +326,8 @@ On 2.3 and 2.4 it is raised only after the policy's 60 s grace and after the res
 
 **Fix.** Correct the policy's `targetRefs` or `targetSelectors`, or create the target. Check the namespace: a targetRef always looks in the policy's own namespace.
 
+**Offline (bundles).** Could not check offline.
+
 ## KGWUI-017
 
 `listener-conflicted` · error · status, other side computed by the UI
@@ -312,6 +345,8 @@ On 2.3 and 2.4 it is raised only after the policy's 60 s grace and after the res
 
 **Fix.** Give one of the listeners another port or hostname, or align their protocols. When one side is on a ListenerSet, change the side you own.
 
+**Offline (bundles).** Could not check offline.
+
 ## KGWUI-018
 
 `status-not-progressing` · warning · status, and controller metrics
@@ -328,6 +363,8 @@ It is raised when the controller is ready and objects have KGWUI-003 warnings fo
 
 **Fix.** Read the controller log for status errors; the next step filters it for `status`. Then fix what it names, such as the CRD or the controller's RBAC for status updates.
 
+**Offline (bundles).** Could not check offline.
+
 ## KGWUI-019
 
 `process-restarting` · warning · Pods, and controller logs
@@ -337,6 +374,8 @@ It is raised when the controller is ready and objects have KGWUI-003 warnings fo
 **Evidence.** The Pod, its restarts in the window, and its last exit reason and code. For the controller, exit code 2 adds a note: a Go panic exits with code 2. With controller logs on, the UI reads the last 200 lines of the previous container's log once after a restart. If they hold a panic, the evidence adds the function name of its top frame. No other log text is kept.
 
 **Fix.** Read the previous container's log; for a controller panic, the next step gives the `kubectl logs --previous` command. An `OOMKilled` exit needs a higher memory limit.
+
+**Offline (bundles).** Could not check offline.
 
 ## KGWUI-020
 
@@ -348,6 +387,8 @@ It is raised when the controller is ready and objects have KGWUI-003 warnings fo
 
 **Fix.** Check the probe and its target with `kubectl describe pod`. Look for a slow start, overload or a wrong probe port. With Events off (`diagnostics.events`), this check reads "not available".
 
+**Offline (bundles).** Could not check offline.
+
 ## KGWUI-021
 
 `rollout-stuck` · warning · Deployments
@@ -357,6 +398,8 @@ It is raised when the controller is ready and objects have KGWUI-003 warnings fo
 **Evidence.** The waiting reasons of the Deployment's Pods, such as `ImagePullBackOff` or `CrashLoopBackOff`. For a proxy with controller logs on, the deployer's errors for the Gateway, as for KGWUI-006.
 
 **Fix.** Check the new Pods with `kubectl describe pod` and `kubectl rollout status`. Fix the image, config or resources that stop them, or roll back with `kubectl rollout undo`.
+
+**Offline (bundles).** The controller case decides from the controller Deployment as captured, on a clean capture whose Deployment status is current, when the install uses the built-in process source. Otherwise, and for every proxy Deployment, could not check.
 
 ## KGWUI-022
 
@@ -375,6 +418,8 @@ Nothing is compared during a controller rollout and for 10 minutes after it, so 
 
 **Fix.** Upgrade the proxies with the controller: remove or update the image in GatewayParameters. Install the Gateway API CRDs of the expected version, all from one bundle and channel.
 
+**Offline (bundles).** Could not check offline.
+
 ## KGWUI-023
 
 `backend-no-ready-endpoints` · warning · Services, EndpointSlices
@@ -388,6 +433,8 @@ Routes whose rule backendRefs name the Service carry the `backend-problem` flag 
 **Since.** When the port's endpoints first read zero. It resets when the UI restarts.
 
 **Fix.** Check the Service's Pods with `kubectl get endpointslices -l kubernetes.io/service-name=<name>` and `kubectl describe pod`: they may be scaled to zero, not Ready, or not matched by the Service's selector. With Services and EndpointSlices off (`diagnostics.endpoints`), denied or failing, this check reads "not available".
+
+**Offline (bundles).** Could not check offline.
 
 ## KGWUI-024
 
@@ -407,6 +454,8 @@ On kgateway 2.3 and 2.4 the metrics do not exist, so "What was checked" shows th
 
 On kgateway 2.3 and 2.4 with controller logs on, the Gateway's Data plane section shows "Proxies may not be getting config updates" when the controller keeps logging a snapshot deferral for the Gateway. That is evidence on the Gateway page, not a finding.
 
+**Offline (bundles).** Could not check offline.
+
 ## KGWUI-025
 
 `proxy-config-warming` · warning · proxy stats
@@ -417,6 +466,8 @@ On kgateway 2.3 and 2.4 with controller logs on, the Gateway's Data plane sectio
 
 **Fix.** Read the proxy log with `kubectl logs` for a cluster or listener that cannot finish loading, such as a cluster with no endpoints or a missing certificate. The UI reads proxy stats on port 9091; when it cannot reach that port, this check reads "not available".
 
+**Offline (bundles).** Could not check offline.
+
 ## KGWUI-026
 
 `proxy-disconnected` · warning · proxy stats
@@ -426,3 +477,5 @@ On kgateway 2.3 and 2.4 with controller logs on, the Gateway's Data plane sectio
 **Evidence.** The proxy Pods, with their connection state and Envoy's server state.
 
 **Fix.** Check that the controller is ready (see KGWUI-005) and that the proxy can reach the controller's xDS Service. Read the proxy log for connection errors. After a controller restart, the proxy usually reconnects on its own.
+
+**Offline (bundles).** Could not check offline.

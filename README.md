@@ -516,6 +516,90 @@ Without an interpreter, nothing is interpreted: features show their spec keys, n
 
 A one-shot caller, such as a CLI, builds the same model with `policy.Read`, `policy.CheckTargets` and `policy.Relations`, and passes its own `policy.Guard` and `policy.Lookup`. It also passes the kinds whose descriptor is `ListOnly`, such as DirectResponse, as `policy.Inputs.ListOnlyKinds`. `Relations` then gives those kinds no `attached-on-ancestor` relation, as the API does.
 
+## Offline runs (library)
+
+A support bundle is one archive that kgwctl writes: a capture of a cluster, with the findings kgwctl recorded at that time. `pkg/offline` runs the Snellius health checks once on such a capture, with no cluster and no network call. `pkg/offline/frombundle` turns a bundle into `offline.Input`; it is the only package that reads the archive format, through `github.com/DuncanDoyle/kgwbundle` v0.2.1. A caller with its own reads can fill `offline.Input` directly.
+
+This is [pkg/offline/frombundle/example_test.go](pkg/offline/frombundle/example_test.go), which the test suite runs on kgwbundle's `writer/clean` conformance bundle. `bundlePath` is the archive's path. It imports `kgwbundle`, `pkg/health`, `pkg/objects`, `pkg/offline` and `pkg/offline/frombundle`. The caller decodes the recorded findings from the bundle's check report itself.
+
+```go
+// analyze runs the health checks on the support bundle at path, with no
+// cluster, and compares the result with the findings recorded at capture time.
+func analyze(path string, recorded []offline.Recorded) (*offline.Result, []offline.Difference, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = f.Close() }() // read only, so a close error changes nothing
+	// kgwbundle checks the archive and refuses a damaged one.
+	b, err := kgwbundle.Read(f, kgwbundle.ReadOptions{})
+	if err != nil {
+		return nil, nil, err
+	}
+	// Every gap in the bundle becomes "not complete", with a note in the result.
+	in, err := frombundle.Input(b)
+	if err != nil {
+		return nil, nil, err
+	}
+	// One engine run at the capture's end time, with no network call.
+	r, err := offline.Run(context.Background(), in, offline.Options{})
+	if err != nil {
+		return nil, nil, err
+	}
+	// One Difference per finding that is not the same in both.
+	return r, offline.Compare(recorded, r), nil
+}
+
+func Example() {
+	// A KGWUI-005 from the check report in the bundle, decoded by the caller.
+	ref := objects.Ref{Group: "apps", Kind: "Deployment", Namespace: "kgateway-system", Name: "kgateway"}
+	recorded := []offline.Recorded{{Install: "kgateway-system.kgateway", Code: "KGWUI-005",
+		Severity: health.SeverityError, Resource: &ref}}
+	r, diffs, err := analyze(bundlePath, recorded)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	for _, ir := range r.Installs {
+		// Never healthy offline: most checks could not check.
+		fmt.Println(ir.Install, ir.State)
+		for _, b := range ir.Branches {
+			if b.State == "decided" {
+				fmt.Println("decided:", b.Check, b.Branch)
+			}
+		}
+	}
+	for _, d := range diffs {
+		fmt.Println(d.Class, d.Recorded.Code)
+	}
+	// Output:
+	// kgateway-system.kgateway unknown
+	// decided: controller pods not-ready
+	// decided: stuck rollouts controller
+	// cleared-offline KGWUI-005
+}
+```
+
+**What decides in v0.10.0.** Only two checks decide: KGWUI-005 (controller not ready) and the controller case of KGWUI-021 (rollout stuck). Both read the install's controller Deployment as captured. Every other check and case reads "could not check", and so does every check a downstream build adds. See the "Offline" line of each entry in [docs/findings.md](docs/findings.md).
+
+- **Clean capture only.** The two checks decide only when the bundle has no observable gap anywhere. A gap is, for example, a cut manifest, a member that does not decode, or two copies of one object that disagree. With any gap, both read "could not check" for every install, and `Result.Coverage` names the first gap.
+- **Never healthy.** An offline install is at best `unknown`, because most checks could not check. Convergence is always `unknown`.
+- **No waiting.** The clock stays at the capture's end. A check that waits before it decides (a hold) never finishes waiting.
+- **Trust.** Offline results are only as trustworthy as the bundle's origin. A bundle crafted to deceive is out of scope.
+
+**Coverage.** A list can read complete only for workloads (Pods, Deployments, Services, EndpointSlices) and Namespaces. Events read at most "filtered". Gateway API resource kinds, the proxy inventory and CRD metadata are never complete in this release: their objects are seen, but a missing object proves nothing. `Result.Coverage` has a note for each gap.
+
+**Comparison.** `offline.Compare` matches recorded findings to the recomputed ones on exact comparison keys. A recorded finding without comparison data matches on install, code and resource, for 005 and the controller 021 only.
+
+| Class | Meaning |
+|---|---|
+| `changed` | Decided again with the same key, but another severity or reason. |
+| `cleared-offline` | The key was checked in this run and no finding remains. |
+| `undecided-offline` | Could not check, or the recorded finding cannot be matched safely. |
+| `new-offline` | Decided now, but not recorded. |
+
+**Contract.** The tagged contract is `pkg/offline` and `frombundle.Input`. Other exported names these packages use, such as `health.Offline` or `install.Captured`, are wiring and can change in any release. [Design §4.3](docs/phases/bundle-library/design.md#43-wiring-not-contract) lists them.
+
 ## Upgrading from kgateway-ui
 
 Snellius is the new name of kgateway-ui. Releases from v0.5.0 use only the new names. v0.4.0 stays available under the old names. The UI holds no state, so a reinstall is cheap.
@@ -531,6 +615,16 @@ Snellius is the new name of kgateway-ui. Releases from v0.5.0 use only the new n
 Saved theme choices carry over. Finding codes keep the `KGWUI-` prefix, so API v1 and the finding anchors do not change.
 
 ## Upgrade notes
+
+### v0.10.0: bundle library
+
+The UI, API, chart and binary do not change. Go importers get the following:
+
+- **Offline runs.** New packages `pkg/offline` and `pkg/offline/frombundle` run the health checks on a support bundle: see [Offline runs (library)](#offline-runs-library). `offline.Discovery.Complete` says that a discovery lists every served group version, so a group version it leaves out is not served.
+- **Synced and Access agree (#79).** A snapshot reads each informer's state once per walk. `Synced` is true only when no required kind is still loading in that same snapshot.
+- **`cache.Access.NotCollected`.** A new field, set only offline. Positional literals such as `cache.Access{true, "", false}` no longer compile; literals with field names still do.
+- **Moved `cache` types.** `cache.Access`, `CRDMeta`, `EventFact`, `Fingerprint`, `KindPrint`, `ServiceFact`, `ServicePort`, `SlicePort` and `SliceFact` are now aliases of types in an internal package. Their fields do not change. Unkeyed literals of them draw a `go vet` warning, so write field names.
+- **Wiring.** `install.Captured` and the other names in [design §4.3](docs/phases/bundle-library/design.md#43-wiring-not-contract) are exported for the offline run only. They are not part of the contract and can change in any release.
 
 ### v0.9.2
 
