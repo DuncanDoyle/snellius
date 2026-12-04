@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -420,6 +421,40 @@ func TestCleanCaptureGate(t *testing.T) {
 			func(item map[string]any) {
 				item["items"] = slices.DeleteFunc(item["items"].([]any), func(it any) bool { return it.(map[string]any)["path"] == installCopy })
 			}), false},
+		// Codex q8 r7 #1: CRD metadata that is invalid, or has a clipped annotation.
+		{"CRD metadata invalid", rebuild(t, clean, map[string]func(string) string{kgwbundle.CRDsPath: func(string) string { return "{}" }}), false},
+		{"CRD annotation clipped", rebuild(t, clean, map[string]func(string) string{kgwbundle.CRDsPath: replace(`"channel": "standard"`,
+			`"channel": "standard", "clippedAnnotations": ["gateway.networking.k8s.io/bundle-version"]`)}), false},
+		// Codex q8 r7 #2: an unattributed discovery failure, with no resources/ copies to be rejected.
+		{"unattributed discovery failure, no resources copies", transform(t, clean, func(rel string, data []byte) (string, []byte) {
+			switch {
+			case strings.HasPrefix(rel, "resources/"):
+				return "", nil
+			case rel == kgwbundle.ServedPath:
+				return rel, []byte(strings.Replace(string(data), `"failures": []`, `"failures": [{"group": "", "version": "", "status": "failed", "reason": "timeout"}]`, 1))
+			}
+			return rel, data
+		}, func(item map[string]any) {
+			item["items"] = slices.DeleteFunc(item["items"].([]any), func(it any) bool { return strings.HasPrefix(it.(map[string]any)["path"].(string), "resources/") })
+		}), false},
+		// Codex q8 r7 #3: two ok records for one path; kgwbundle commits at most one.
+		{"two ok records for the install path", rebuild(t, clean, nil, func(item map[string]any) {
+			for _, it := range item["items"].([]any) {
+				if m := it.(map[string]any); m["path"] == installCopy {
+					dup := maps.Clone(m)
+					dup["size"] = float64(3)
+					item["items"] = append(item["items"].([]any), dup)
+					return
+				}
+			}
+		}), false},
+		// Codex q8 r7 #4: a conflicting copy at install/<ns>/<name>.yml, which no reader consumes.
+		{"install copy at a .yml path", rebuild(t, renamed(t, clean, routeList+"/default/example.yaml", "install/kgateway-system/kgateway.yml"), map[string]func(string) string{
+			"install/kgateway-system/kgateway.yml": func(string) string {
+				return "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: kgateway\n  namespace: kgateway-system\n  resourceVersion: \"999\"\n" +
+					"  uid: 16b25fc6-b4bc-49f0-bc05-50da8efe828d\nstatus:\n  readyReplicas: 0\n"
+			},
+		}), false},
 	} {
 		r, err := offline.Run(context.Background(), input(t, c.archive), offline.Options{})
 		if err != nil {
@@ -443,11 +478,40 @@ func TestCleanCaptureGate(t *testing.T) {
 		}
 		// The InstallsOmitted row is a clean capture; it reads could not check because no copy qualifies.
 		gapless := strings.HasPrefix(c.name, "installs omitted")
-		if !c.decides && !gapless && !slices.ContainsFunc(r.Coverage, func(n offline.CoverageNote) bool {
+		noted := slices.ContainsFunc(r.Coverage, func(n offline.CoverageNote) bool {
 			return n.Input == "capture" && strings.Contains(n.Reason, "not clean")
-		}) {
-			t.Errorf("%s: coverage %+v; want the clean-capture note", c.name, r.Coverage)
+		})
+		if want := !c.decides && !gapless; noted != want {
+			t.Errorf("%s: clean-capture note %v; want %v (coverage %+v)", c.name, noted, want, r.Coverage)
 		}
+	}
+}
+
+// Every writer conformance fixture either decides the controller branches or names its
+// gap, so a fixture whose gap the allowlist lets through silently shows up here.
+func TestFixturesDecideOrNameTheirGap(t *testing.T) {
+	out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "github.com/DuncanDoyle/kgwbundle").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	names, err := filepath.Glob(filepath.Join(strings.TrimSpace(string(out)), "testdata", "conformance", "writer", "*.tar.gz"))
+	if err != nil || len(names) == 0 {
+		t.Fatalf("fixtures %v, %v", names, err)
+	}
+	for _, f := range names {
+		name := "writer/" + filepath.Base(f)
+		r, err := offline.Run(context.Background(), input(t, fixture(t, name)), offline.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		decided := slices.ContainsFunc(r.Installs, func(ir offline.InstallResult) bool {
+			return slices.Contains(outcome(ir, "controller pods"), decidedState)
+		})
+		gap := slices.ContainsFunc(r.Coverage, func(n offline.CoverageNote) bool { return n.Input == "capture" })
+		if decided == gap {
+			t.Errorf("%s: decided %v, gap named %v; want exactly one", name, decided, gap)
+		}
+		t.Logf("%s: decided %v", name, decided)
 	}
 }
 

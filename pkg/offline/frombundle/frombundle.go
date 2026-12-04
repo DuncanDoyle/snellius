@@ -77,6 +77,7 @@ func Input(b *kgwbundle.Bundle) (offline.Input, error) {
 	nsFiles := map[string]bool{}
 	seen := map[string]bool{}
 	skipped := map[string]bool{}
+	consumed := map[string]bool{} // members a known reader handled (design §6.2 rule 4)
 	for _, it := range m.Items {
 		if seen[it.Path] {
 			continue
@@ -88,8 +89,11 @@ func Input(b *kgwbundle.Bundle) (offline.Input, error) {
 			// read per kind by resourceLists
 		case len(parts) == 3 && parts[0] == "workloads":
 			nsFiles[parts[1]] = nsFiles[parts[1]] || parts[2] == "namespace.yaml"
+			_, known := workloadKinds[parts[2]]
+			consumed[it.Path] = known || parts[2] == "namespace.yaml" || parts[2] == "events.yaml"
 			workloads(b, &in, it.Path, parts[1], parts[2], whole)
 		case len(parts) == 3 && parts[0] == "install" && path.Ext(parts[2]) == ".yaml":
+			consumed[it.Path] = true
 			u, reason := objectAt(b, it.Path, installKinds[parts[1] == "_cluster"], parts[1], strings.TrimSuffix(parts[2], ".yaml"))
 			if reason != "" {
 				in.Notes = append(in.Notes, offline.CoverageNote{Input: it.Path, Reason: reason})
@@ -98,10 +102,12 @@ func Input(b *kgwbundle.Bundle) (offline.Input, error) {
 			}
 			in.Observations = append(in.Observations, observations(b, &in, it.Path, "", []*unstructured.Unstructured{u})...)
 		case it.Path == kgwbundle.ServedPath || it.Path == kgwbundle.CRDsPath:
-			// read by discovery and crdList
+			consumed[it.Path] = true // read by discovery and crdNote
 		case parts[0] == "cluster":
+			consumed[it.Path] = it.Path == "cluster/version.json"
 			in.Notes = append(in.Notes, offline.CoverageNote{Input: it.Path, Reason: notEvaluated})
 		default:
+			consumed[it.Path] = notEvaluatedMember(parts)
 			if it.Status != kgwbundle.ItemOK {
 				in.Notes = append(in.Notes, offline.CoverageNote{Input: it.Path, Reason: string(it.Status) + ": " + it.Reason})
 			}
@@ -111,15 +117,30 @@ func Input(b *kgwbundle.Bundle) (offline.Input, error) {
 			}
 		}
 	}
-	resourceLists(b, &in, scopes)
-	cleanCapture(b, &in, m.Items)
+	resourceLists(b, &in, scopes, consumed)
 	namespaceLists(&in, m.Scope, nsFiles)
 	in.Lists = append(in.Lists, proxyList(b))
 	in.Notes = append(in.Notes, crdNote(b))
 	for _, p := range b.Unlisted() {
-		in.Notes = append(in.Notes, offline.CoverageNote{Input: p, Reason: "member without a record: not evidence"})
+		in.Notes = append(in.Notes, offline.CoverageNote{Input: p, Reason: "member without a committed ok record of its size: not evidence"})
 	}
+	cleanCapture(b, &in, consumed)
 	return in, nil
+}
+
+// notEvaluatedMember reports whether parts is a member path this release knows but
+// does not read: the check report, controller logs and metrics, and proxy files.
+func notEvaluatedMember(parts []string) bool {
+	switch {
+	case len(parts) == 2 && parts[0] == "check" && parts[1] == "check.json":
+		return true
+	case len(parts) == 4 && (parts[0] == "controller" || parts[0] == "proxies"):
+		return parts[3] == "metrics.txt" || parts[0] == "proxies" &&
+			slices.Contains([]string{"stats.txt", "server_info.json", "certs.json", "config_dump.json", "clusters.txt"}, parts[3])
+	case len(parts) == 5 && (parts[0] == "controller" || parts[0] == "proxies"):
+		return parts[3] == "logs" && path.Ext(parts[4]) == ".log"
+	}
+	return false
 }
 
 // wholeManifest applies design §5.2: nothing cut from the manifest, the member
@@ -308,7 +329,7 @@ func namespaceLists(in *offline.Input, scope kgwbundle.Scope, present map[string
 // resourceLists adds each resource member that holds the object its path names,
 // at a group version and scope discovery served. Resource kinds are never
 // complete in this release (D-158): each listing domain gets a not collected list.
-func resourceLists(b *kgwbundle.Bundle, in *offline.Input, scopes map[schema.GroupVersionKind]int) {
+func resourceLists(b *kgwbundle.Bundle, in *offline.Input, scopes map[schema.GroupVersionKind]int, consumed map[string]bool) {
 	paths := map[string][]string{}
 	var order []string
 	for _, it := range b.Manifest().Items {
@@ -320,9 +341,10 @@ func resourceLists(b *kgwbundle.Bundle, in *offline.Input, scopes map[schema.Gro
 		}
 		parts := strings.Split(it.Path, "/")
 		dir := strings.Join(parts[:min(3, len(parts))], "/")
-		if len(parts) != 5 || slices.Contains(paths[dir], it.Path) {
-			continue
+		if len(parts) != 5 || path.Ext(parts[4]) != ".yaml" || slices.Contains(paths[dir], it.Path) {
+			continue // a wrongly nested member stays unconsumed
 		}
+		consumed[it.Path] = true
 		if _, ok := paths[dir]; !ok {
 			order = append(order, dir)
 		}
@@ -578,27 +600,66 @@ func wrote(b *kgwbundle.Bundle, p string) bool {
 	return slices.ContainsFunc(b.Records(p), func(r kgwbundle.Record) bool { return r.Status == kgwbundle.ItemOK })
 }
 
-// cleanCapture adds a gap observation (gap) for each bundle-level gap the clean-capture
-// gate covers (design §6.2 rule 4): a manifest that is not whole beside InstallsOmitted,
-// a member without a record, and an item the writer recorded as ok that is not usable
-// evidence, in any directory. Rejections of read members add their own in unusableUIDs.
-func cleanCapture(b *kgwbundle.Bundle, in *offline.Input, items []kgwbundle.Item) {
-	if whole, why := wholeBesideInstalls(b); !whole {
-		in.Observations = append(in.Observations, gap(kgwbundle.ManifestFile+" ("+why+")"))
-	}
-	for _, p := range b.Unlisted() {
-		in.Observations = append(in.Observations, gap(p))
+// cleanCapture is the bundle side of the clean-capture gate (design §6.2 rule 4). It is
+// an allowlist: anything not known to be clean adds a gap observation, so a new path
+// fails closed. Clean means all of: (a) each path has at most one ok record, and that
+// record is committed and usable, while records that are not ok wrote no copy; (b) a
+// known reader consumed every member with an ok record; (c) every note is cleanNote's.
+func cleanCapture(b *kgwbundle.Bundle, in *offline.Input, consumed map[string]bool) {
+	add := func(input, why string) { in.Observations = append(in.Observations, gap(input+" ("+why+")")) }
+	unlisted := b.Unlisted()
+	for _, p := range unlisted {
+		add(p, "a member without a committed ok record of its size")
 	}
 	seen := map[string]bool{}
-	for _, it := range items {
+	for _, it := range b.Manifest().Items {
 		if seen[it.Path] {
 			continue
 		}
 		seen[it.Path] = true
-		if _, reason := kgwbundle.ItemEvidence(b, it.Path); reason != "" && wrote(b, it.Path) {
-			in.Observations = append(in.Observations, gap(it.Path))
+		oks := 0
+		for _, r := range b.Records(it.Path) {
+			if r.Status == kgwbundle.ItemOK {
+				oks++
+			}
+		}
+		switch _, reason := kgwbundle.ItemEvidence(b, it.Path); {
+		case oks > 1:
+			add(it.Path, "several ok records")
+		case oks == 1 && reason != "":
+			add(it.Path, string(reason))
+		case oks == 1 && !consumed[it.Path]:
+			add(it.Path, "no reader for this member")
 		}
 	}
+	for _, n := range in.Notes {
+		if !cleanNote(b, n, unlisted) {
+			add(n.Input, n.Reason)
+		}
+	}
+}
+
+// cleanNote reports whether n is on the allowlist of notes that hide no copy the
+// controller branches could read. Any other note is a gap.
+func cleanNote(b *kgwbundle.Bundle, n offline.CoverageNote, unlisted []string) bool {
+	whole, _ := wholeBesideInstalls(b)
+	switch {
+	case n.Reason == notEvaluated: // an input this release does not read
+		return true
+	case n.Reason == "usable, no annotation clipped; "+notThisRelease: // usable CRD metadata (D-158)
+		return true
+	case n.Input == "installs": // InstallsOmitted: other installs may exist (rule 1)
+		return true
+	case n.Input == kgwbundle.ManifestFile && whole: // not whole only for InstallsOmitted
+		return true
+	case strings.HasPrefix(n.Input, "discovery ") && n.Input != "discovery (unattributed)":
+		// A named group version failure; any member it rejects is a gap of its own.
+		return true
+	}
+	// A record that is not ok wrote no copy.
+	rs := b.Records(n.Input)
+	return len(rs) > 0 && !slices.Contains(unlisted, n.Input) &&
+		!slices.ContainsFunc(rs, func(r kgwbundle.Record) bool { return r.Status == kgwbundle.ItemOK })
 }
 
 // committedRaw decodes the committed bytes of p under kgwbundle's YAML limits,
