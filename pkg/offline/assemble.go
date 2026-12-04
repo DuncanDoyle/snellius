@@ -37,8 +37,8 @@ var notCollected = cache.Access{Err: "not collected", NotCollected: true}
 // assembly is one offline snapshot and what the run needs beside it.
 type assembly struct {
 	snap *cache.Snapshot
-	// controllers are the identified controller Deployments by UID (design §6.2).
-	controllers map[types.UID]objects.Ref
+	// controllers are the identified controller Deployments by UID, as captured (design §6.2).
+	controllers map[types.UID]*appsv1.Deployment
 	// conflicted are the objects two usable observations disagree on (design §5.4).
 	conflicted map[objects.Ref]bool
 	notes      []CoverageNote
@@ -67,7 +67,7 @@ func (l *listState) covers(gk objects.GroupKind, ns string) bool {
 // conflicts marked, complete populations kept closed, Pods and Deployments
 // selected as the cache watches them (design §5.4).
 func assemble(in Input, served []kinds.Served, unknown map[objects.GroupKind]bool, podSel, depSel, proxySel []labels.Selector) (*assembly, error) {
-	a := &assembly{controllers: map[types.UID]objects.Ref{}, conflicted: map[objects.Ref]bool{}, lists: map[string]*listState{}}
+	a := &assembly{controllers: map[types.UID]*appsv1.Deployment{}, conflicted: map[objects.Ref]bool{}, lists: map[string]*listState{}}
 	lists := a.lists
 	for _, l := range in.Lists {
 		if _, dup := lists[l.ID]; dup || l.ID == "" {
@@ -180,7 +180,8 @@ func keep(obs []observed) observed {
 }
 
 // identify marks each selected install's controller Deployment that has a
-// qualifying read and no conflict (design §6.2). The engine matches it by UID and ref.
+// qualifying read and no conflict (design §6.2), keeping the captured copy the
+// health guard compares the install's Deployment against.
 func (a *assembly) identify(in Input, byRef map[objects.Ref][]observed) {
 	for _, s := range in.Installs {
 		r := objects.Ref{Group: deploymentKind.Group, Kind: deploymentKind.Kind, Namespace: s.Namespace, Name: s.Deployment}
@@ -189,8 +190,9 @@ func (a *assembly) identify(in Input, byRef map[objects.Ref][]observed) {
 		if len(obs) == 0 || !qualifying || a.conflicted[r] {
 			continue
 		}
-		if uid := keep(obs).Object.GetUID(); uid != "" {
-			a.controllers[uid] = r
+		var d appsv1.Deployment
+		if u := keep(obs).Object; u.GetUID() != "" && convert(u, &d) == nil {
+			a.controllers[d.UID] = &d
 		}
 	}
 }

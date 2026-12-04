@@ -17,9 +17,9 @@ import (
 func offlineInput(t *testing.T, w *world, identified bool) Input {
 	t.Helper()
 	in := w.input(t)
-	in.Offline = &Offline{Controllers: map[types.UID]objects.Ref{}, BuiltInProcess: true}
+	in.Offline = &Offline{Controllers: map[types.UID]*appsv1.Deployment{}, BuiltInProcess: true}
 	if identified {
-		in.Offline.Controllers[w.ctrl.UID] = controllerRef(w.ctrl)
+		in.Offline.Controllers[w.ctrl.UID] = w.ctrl.DeepCopy()
 	}
 	return in
 }
@@ -299,10 +299,39 @@ func TestOfflineRollUp(t *testing.T) {
 func TestOfflineControllerBoundToRef(t *testing.T) {
 	w := currentWorld(2, 1)
 	in := offlineInput(t, w, false)
-	in.Offline.Controllers[w.ctrl.UID] = objects.Ref{Group: "apps", Kind: "Deployment", Namespace: "kgw", Name: "other"}
+	other := w.ctrl.DeepCopy()
+	other.Name = "other"
+	in.Offline.Controllers[w.ctrl.UID] = other
 	r := Evaluate(in, []Check{controllerCheck{}}, Runtime{})
 	if len(r.Offline.Assessed) != 0 || len(r.Findings) != 0 {
 		t.Errorf("assessed %v, findings %+v; want could not check", r.Offline.Assessed, r.Findings)
+	}
+}
+
+// The checks' Deployment must be the captured copy: a different resourceVersion,
+// generation, replica count or status reads could not check for 005 and 021 (step 5 review P1).
+func TestOfflineControllerMustBeTheCapturedCopy(t *testing.T) {
+	for name, edit := range map[string]func(d *appsv1.Deployment){
+		"same":                func(*appsv1.Deployment) {},
+		"resourceVersion":     func(d *appsv1.Deployment) { d.ResourceVersion = "other" },
+		"generation":          func(d *appsv1.Deployment) { d.Generation, d.Status.ObservedGeneration = 2, 2 },
+		"replicas":            func(d *appsv1.Deployment) { n := int32(5); d.Spec.Replicas = &n },
+		"deadline dropped":    func(d *appsv1.Deployment) { d.Status.Conditions = nil },
+		"observed generation": func(d *appsv1.Deployment) { d.Status.ObservedGeneration = 0 },
+	} {
+		w := currentWorld(1, 1)
+		w.ctrl.Status.Conditions = pastDeadline
+		in := rolloutInput(t, w)
+		captured := in.Offline.Controllers[w.ctrl.UID]
+		edit(captured)
+		r := Evaluate(in, []Check{controllerCheck{}, rolloutsCheck{}}, Runtime{})
+		want := 0
+		if name == "same" {
+			want = 2 // the 005 and the 021 keys
+		}
+		if len(r.Offline.Assessed) != want || r.Offline.Branches[0].Decided != (want > 0) || r.Offline.Branches[1].Decided != (want > 0) {
+			t.Errorf("%s: assessed %v, branches %+v; want %d keys", name, r.Offline.Assessed, r.Offline.Branches, want)
+		}
 	}
 }
 

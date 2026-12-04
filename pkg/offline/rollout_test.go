@@ -94,6 +94,52 @@ func TestCustomProcessSourceCouldNotCheck021(t *testing.T) {
 	}
 }
 
+// copying is the upstream detector, but the install's Deployment is an edited copy.
+type copying struct {
+	install.UpstreamDetector
+	edit func(*appsv1.Deployment)
+}
+
+func (copying) Name() string { return "copying" }
+
+func (c copying) Detect(d *appsv1.Deployment) (install.Install, bool) {
+	in, ok := c.UpstreamDetector.Detect(d)
+	in.Deployment = d.DeepCopy()
+	c.edit(in.Deployment)
+	return in, ok
+}
+
+// A detector's copy of the controller is not evidence: 005 and 021 decide only
+// on the captured copy, so an edited one reads could not check (step 5 review P1).
+func TestDetectorCopyIsNotEvidence(t *testing.T) {
+	rec := Recorded{Install: "kgw.kgateway", Code: health.CodeRolloutStuck, Key: key021(ctrlRef), Reason: comparekey.ReasonProgressDeadline,
+		Severity: health.SeverityWarning, Resource: &ctrlRef}
+	for _, c := range []struct {
+		name     string
+		captured *appsv1.Deployment
+		edit     func(*appsv1.Deployment)
+		decides  bool
+	}{
+		{"unchanged copy", stuck(1, 1), func(*appsv1.Deployment) {}, true},
+		{"deadline dropped", stuck(1, 1), func(d *appsv1.Deployment) { d.Status.Conditions = nil }, false},
+		{"stale capture, observed bumped", stuck(2, 1), func(d *appsv1.Deployment) { d.Status.ObservedGeneration = 2 }, false},
+	} {
+		reg := extension.New(extension.WithDetectors(copying{edit: c.edit}))
+		r, err := Run(t.Context(), plain(t, c.captured, true), Options{Registry: reg})
+		if err != nil {
+			t.Fatal(err)
+		}
+		st := branchState(r, "stuck rollouts", comparekey.BranchRolloutController)
+		if decided(r) != c.decides || (st == branchDecided) != c.decides || has021(r) != c.decides {
+			t.Errorf("%s: 005 decided %v, 021 %q, findings %+v; want decided %v", c.name, decided(r), st, r.Installs[0].Findings, c.decides)
+		}
+		got := Compare([]Recorded{rec}, r)
+		if c.decides != (len(got) == 0) || !c.decides && got[0].Class != UndecidedOffline {
+			t.Errorf("%s: recorded 021 %+v; want no difference when decided, else undecided", c.name, got)
+		}
+	}
+}
+
 // A recorded 021 clears only on its exact key: current status, no deadline and
 // an identified Deployment. Stale status, a contradictory key or a Gateway stay undecided.
 func TestCompare021(t *testing.T) {

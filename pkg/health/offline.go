@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"slices"
 
+	appsv1 "k8s.io/api/apps/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/DuncanDoyle/snellius/internal/comparekey"
@@ -15,9 +17,9 @@ import (
 // Offline marks an evaluation over one offline capture (bundle library design §7);
 // a nil Offline is a live run.
 type Offline struct {
-	// Controllers are the identified controller Deployments (design §6.2): each
-	// UID with the Deployment it was identified as. Both must match the install's.
-	Controllers map[types.UID]objects.Ref
+	// Controllers are the identified controller Deployments as captured (design §6.2), by UID.
+	// The install's Deployment must match its ref, resourceVersion, generation, replicas and status.
+	Controllers map[types.UID]*appsv1.Deployment
 	// BuiltInProcess reports that the install's process source is process.Kube
 	// (design §6.3). The engine sets it per install.
 	BuiltInProcess bool
@@ -54,6 +56,7 @@ const (
 	offlineStaleStatus   = "controller Deployment status not current"
 	offlineUnattributed  = "a finding carried no matching comparison data"
 	offlineCustomProcess = "the install's process source is not the built-in one"
+	offlineNotCaptured   = "the install's controller Deployment differs from the captured copy"
 )
 
 // offlineBranch is one branch of the offline matrix (design §7.2). A nil
@@ -136,15 +139,21 @@ func decideRollout(in Input) (objects.Ref, string) {
 }
 
 // identifiedController is the install's controller Deployment when it is
-// identified by UID and ref (design §6.2), else why not.
+// identified by UID and ref (design §6.2) and is the captured copy, else why not.
 func identifiedController(in Input) (objects.Ref, string) {
 	d := in.Install.Deployment
 	if d == nil || d.UID == "" || in.Offline == nil {
 		return objects.Ref{}, offlineNotIdentified
 	}
 	r := controllerRef(d)
-	if id, ok := in.Offline.Controllers[d.UID]; !ok || id != r {
+	c, ok := in.Offline.Controllers[d.UID]
+	if !ok || c == nil || controllerRef(c) != r {
 		return objects.Ref{}, offlineNotIdentified
+	}
+	// A detector may hand the checks another copy; only the captured one is evidence.
+	if c.UID != d.UID || c.ResourceVersion != d.ResourceVersion || c.Generation != d.Generation ||
+		!equality.Semantic.DeepEqual(c.Spec.Replicas, d.Spec.Replicas) || !equality.Semantic.DeepEqual(c.Status, d.Status) {
+		return objects.Ref{}, offlineNotCaptured
 	}
 	return r, ""
 }
