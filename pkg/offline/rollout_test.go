@@ -152,8 +152,9 @@ func TestCompare021(t *testing.T) {
 	onGateway.Resource = &gw
 	other := ctrlRef
 	other.Name = "other"
-	contradictory := exact
-	contradictory.Key = key021(other)
+	// The assessed key with a resource it contradicts: only the resource check keeps it undecided.
+	contradictory, onGatewayKeyed := exact, exact
+	contradictory.Resource, onGatewayKeyed.Resource = &other, &gw
 	rStuck, rClean := run(t, plain(t, stuck(1, 1), true)), run(t, plain(t, controller(1, 1), true))
 	rStale := run(t, plain(t, stuck(2, 1), true))
 	for _, c := range []struct {
@@ -165,7 +166,8 @@ func TestCompare021(t *testing.T) {
 		{"same finding", exact, rStuck, nil},
 		{"cleared on its exact key", exact, rClean, []DiffClass{ClearedOffline}},
 		{"stale status", exact, rStale, []DiffClass{UndecidedOffline}},
-		{"contradictory key", contradictory, rClean, []DiffClass{UndecidedOffline}},
+		{"key on another Deployment's record", contradictory, rClean, []DiffClass{UndecidedOffline}},
+		{"key on a Gateway's record", onGatewayKeyed, rClean, []DiffClass{UndecidedOffline}},
 		{"legacy, same severity", legacy, rStuck, []DiffClass{UndecidedOffline}},
 		{"legacy, now clean", legacy, rClean, []DiffClass{ClearedOffline}},
 		{"legacy on a Gateway", onGateway, rClean, []DiffClass{UndecidedOffline}},
