@@ -3,7 +3,7 @@
 ## Phase
 Phase: Bundle library (E16) — library-only minor `v0.10.0`
 Base: 91e7d1c
-Author: anthropic (claude-opus-5-5) wrote the design and plan; the code author is recorded when implementation starts
+Author: anthropic (claude-opus-5-5): design, plan and code (implementer subagents, opus); reviews by Codex (openai)
 Advisory: none
 Docs: docs/phases/bundle-library/
 Status: design r8 and plan approved by the owner 2026-12-04 (option A; D-150 … D-157 accepted). Implementation on branch `duncandoyle/bundleLibrary`, one PR per step. Reviews: reviews/design-codex.md (r1), design-codex-r2.md (r2), design-codex-r3.md (r3), design-codex-r4.md (r4, keeps option A; taken in r5), design-codex-r5.md (r5; simplified in r6), design-codex-r6.md (r6; two P2s taken in r7), design-codex-r7.md (r7; overlays cut in r8). r4 to r8 follow the parent's recommendation in D-157: the framework plus KGWUI-005 and the controller case of 021. The owner chose that scope (option A); it changes kgwctl 4c.4 acceptance. Phase 9's design is pending owner approval on its own branch (`duncandoyle/phase9Design`, `6bdfd5d`; D-139 … D-147, edge E17); this file tracks the bundle library until that branch merges.
@@ -18,9 +18,9 @@ Status: design r8 and plan approved by the owner 2026-12-04 (option A; D-150 …
 - [x] Q0g r7 review (reviews/design-codex-r7.md): overlay support cut from `v0.10.0`; r8 written
 - [x] Q0h r8 review (reviews/design-codex-r8.md): one P2 wording fix applied (`e8a1517`); no open P1/P2
 - [x] Q0 owner decision (2026-12-04): option A, `v0.10.0` with Phase 9 as `v0.11.0`, the §11 request filed as kgwctl#24, equality without facts; design r8 and plan approved
-- [ ] Q1 (step 1) snellius#79: `walk` observes each informer's access once (D-156) ← CURRENT
-- [ ] Q2 (step 2) transforms to `internal/cachefacts`; `Access.NotCollected`, `ModeOffline`, `AvailNotCollected`
-- [ ] Q3 (step 3) vertical slice with KGWUI-005, including the `install/` against `workloads/` conflict rule
+- [x] Q1 (step 1) snellius#79: `walk` observes each informer's access once (D-156) — PR #82 (stacked into the phase branch), reviews/step1-codex.md
+- [x] Q2 (step 2) transforms to `internal/cachefacts`; `Access.NotCollected`, `ModeOffline`, `AvailNotCollected` — PR #83, stacked on #82, reviews/step2-codex.md; also a shared plain-object Pod and Deployment selection rule (review #2)
+- [ ] Q3 (step 3) vertical slice with KGWUI-005, including the `install/` against `workloads/` conflict rule ← CURRENT (branch `duncandoyle/bundleStep3`, stacked on #83)
 - [ ] Q4 (step 4) `frombundle` coverage only: every conformance fixture plus built cases
 - [ ] Q5 (step 5) KGWUI-021 controller case; proxy case could not check
 - [ ] Q6 (step 6) remaining tests; README offline example, findings and documentation notes
@@ -110,3 +110,4 @@ Waiting on, for the later promotions only: [kgwctl#24](https://github.com/Duncan
 - P-011 (identity): at the Phase 9 start, audit the remaining D-040 rank-based IDs against P-011 rule 2 (D-102 and D-132 comply)
 - P-012 (version bumps): any move to a later kgateway, Gateway API or Envoy version diffs the CRDs, checks kind lists (Helm RBAC test, kind registry), version-keyed tables and mirrors in the same change
 - Protocol step 7: every review prompt links the program's "Architecture guidelines" (from the 8.4 reviews on; the Phase 8 phase review predates it)
+- 2026-12-04: implementation steps land as stacked draft PRs (#82 → phase branch, #83 → #82, …), because only the owner merges. Merge them in order, squash, then the phase branch (#80) goes to main after the phase review.
