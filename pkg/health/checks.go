@@ -247,6 +247,14 @@ func notReady(d *appsv1.Deployment, code, slug, what, inst string, workloads boo
 	return Finding{Code: code, Slug: slug, Severity: SeverityError, Install: inst, Message: msg}, true
 }
 
+// scaledToZero reports whether d's spec asks for 0 replicas.
+func scaledToZero(d *appsv1.Deployment) bool { return d.Spec.Replicas != nil && *d.Spec.Replicas == 0 }
+
+// controllerRef is the ref of controller Deployment d.
+func controllerRef(d *appsv1.Deployment) objects.Ref {
+	return objects.Ref{Group: "apps", Kind: "Deployment", Namespace: d.Namespace, Name: d.Name}
+}
+
 // Desired returns d's desired replicas; an unset count defaults to 1.
 func Desired(d *appsv1.Deployment) int32 {
 	if d.Spec.Replicas != nil {

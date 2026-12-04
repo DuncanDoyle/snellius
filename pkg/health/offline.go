@@ -5,7 +5,6 @@ import (
 	"reflect"
 	"slices"
 
-	appsv1 "k8s.io/api/apps/v1"
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/DuncanDoyle/snellius/pkg/objects"
@@ -124,14 +123,6 @@ func decideController(in Input) (objects.Ref, string) {
 		return objects.Ref{}, offlineStaleStatus
 	}
 	return controllerRef(d), ""
-}
-
-// scaledToZero reports whether d's spec asks for 0 replicas.
-func scaledToZero(d *appsv1.Deployment) bool { return d.Spec.Replicas != nil && *d.Spec.Replicas == 0 }
-
-// controllerRef is the ref of controller Deployment d.
-func controllerRef(d *appsv1.Deployment) objects.Ref {
-	return objects.Ref{Group: "apps", Kind: "Deployment", Namespace: d.Namespace, Name: d.Name}
 }
 
 // offlineRewrite keeps only the findings and OK result of c's decide-now branches
