@@ -43,7 +43,6 @@ var allowed = map[string]string{
 	"pkg/ctrlmetrics/scrape.go":     "scrapes controller Pods",
 	"pkg/extension/pack.go":         "wraps detectors, which detect controller Deployments; gives pack collectors the client",
 	"pkg/health/checks.go":          "controller and proxy Deployment readiness",
-	"pkg/health/offline.go":         "the offline guard compares the controller Deployment with its captured copy",
 	"pkg/install/assign.go":         "Namespace objects for scope",
 	"pkg/install/install.go":        "Install carries the controller Deployment and Pods",
 	"pkg/install/scope.go":          "scope from Pod env and Namespace labels",

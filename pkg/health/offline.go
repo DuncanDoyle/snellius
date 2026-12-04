@@ -6,11 +6,10 @@ import (
 	"reflect"
 	"slices"
 
-	appsv1 "k8s.io/api/apps/v1"
-	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/DuncanDoyle/snellius/internal/comparekey"
+	"github.com/DuncanDoyle/snellius/pkg/install"
 	"github.com/DuncanDoyle/snellius/pkg/objects"
 )
 
@@ -18,8 +17,8 @@ import (
 // a nil Offline is a live run.
 type Offline struct {
 	// Controllers are the identified controller Deployments as captured (design §6.2), by UID.
-	// The install's Deployment must match its ref, resourceVersion, generation, replicas and status.
-	Controllers map[types.UID]*appsv1.Deployment
+	// The install's Deployment must be the captured copy (install.Captured.Same).
+	Controllers map[types.UID]install.Captured
 	// BuiltInProcess reports that the install's process source is process.Kube
 	// (design §6.3). The engine sets it per install.
 	BuiltInProcess bool
@@ -145,17 +144,15 @@ func identifiedController(in Input) (objects.Ref, string) {
 	if d == nil || d.UID == "" || in.Offline == nil {
 		return objects.Ref{}, offlineNotIdentified
 	}
-	r := controllerRef(d)
 	c, ok := in.Offline.Controllers[d.UID]
-	if !ok || c == nil || controllerRef(c) != r {
+	if !ok {
 		return objects.Ref{}, offlineNotIdentified
 	}
 	// A detector may hand the checks another copy; only the captured one is evidence.
-	if c.UID != d.UID || c.ResourceVersion != d.ResourceVersion || c.Generation != d.Generation ||
-		!equality.Semantic.DeepEqual(c.Spec.Replicas, d.Spec.Replicas) || !equality.Semantic.DeepEqual(c.Status, d.Status) {
+	if !c.Same(d) {
 		return objects.Ref{}, offlineNotCaptured
 	}
-	return r, ""
+	return controllerRef(d), ""
 }
 
 // currentStatus reports whether the controller's status describes its current generation.

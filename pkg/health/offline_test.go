@@ -10,6 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/DuncanDoyle/snellius/internal/comparekey"
+	"github.com/DuncanDoyle/snellius/pkg/install"
 	"github.com/DuncanDoyle/snellius/pkg/objects"
 )
 
@@ -17,9 +18,9 @@ import (
 func offlineInput(t *testing.T, w *world, identified bool) Input {
 	t.Helper()
 	in := w.input(t)
-	in.Offline = &Offline{Controllers: map[types.UID]*appsv1.Deployment{}, BuiltInProcess: true}
+	in.Offline = &Offline{Controllers: map[types.UID]install.Captured{}, BuiltInProcess: true}
 	if identified {
-		in.Offline.Controllers[w.ctrl.UID] = w.ctrl.DeepCopy()
+		in.Offline.Controllers[w.ctrl.UID] = install.NewCaptured(w.ctrl.DeepCopy())
 	}
 	return in
 }
@@ -301,7 +302,7 @@ func TestOfflineControllerBoundToRef(t *testing.T) {
 	in := offlineInput(t, w, false)
 	other := w.ctrl.DeepCopy()
 	other.Name = "other"
-	in.Offline.Controllers[w.ctrl.UID] = other
+	in.Offline.Controllers[w.ctrl.UID] = install.NewCaptured(other)
 	r := Evaluate(in, []Check{controllerCheck{}}, Runtime{})
 	if len(r.Offline.Assessed) != 0 || len(r.Findings) != 0 {
 		t.Errorf("assessed %v, findings %+v; want could not check", r.Offline.Assessed, r.Findings)
@@ -322,8 +323,9 @@ func TestOfflineControllerMustBeTheCapturedCopy(t *testing.T) {
 		w := currentWorld(1, 1)
 		w.ctrl.Status.Conditions = pastDeadline
 		in := rolloutInput(t, w)
-		captured := in.Offline.Controllers[w.ctrl.UID]
+		captured := w.ctrl.DeepCopy()
 		edit(captured)
+		in.Offline.Controllers[w.ctrl.UID] = install.NewCaptured(captured)
 		r := Evaluate(in, []Check{controllerCheck{}, rolloutsCheck{}}, Runtime{})
 		want := 0
 		if name == "same" {

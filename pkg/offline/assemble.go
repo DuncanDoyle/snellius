@@ -20,6 +20,7 @@ import (
 
 	"github.com/DuncanDoyle/snellius/internal/cachefacts"
 	"github.com/DuncanDoyle/snellius/pkg/cache"
+	"github.com/DuncanDoyle/snellius/pkg/install"
 	"github.com/DuncanDoyle/snellius/pkg/kinds"
 	"github.com/DuncanDoyle/snellius/pkg/objects"
 )
@@ -38,7 +39,7 @@ var notCollected = cache.Access{Err: "not collected", NotCollected: true}
 type assembly struct {
 	snap *cache.Snapshot
 	// controllers are the identified controller Deployments by UID, as captured (design §6.2).
-	controllers map[types.UID]*appsv1.Deployment
+	controllers map[types.UID]install.Captured
 	// conflicted are the objects two usable observations disagree on (design §5.4).
 	conflicted map[objects.Ref]bool
 	notes      []CoverageNote
@@ -67,7 +68,7 @@ func (l *listState) covers(gk objects.GroupKind, ns string) bool {
 // conflicts marked, complete populations kept closed, Pods and Deployments
 // selected as the cache watches them (design §5.4).
 func assemble(in Input, served []kinds.Served, unknown map[objects.GroupKind]bool, podSel, depSel, proxySel []labels.Selector) (*assembly, error) {
-	a := &assembly{controllers: map[types.UID]*appsv1.Deployment{}, conflicted: map[objects.Ref]bool{}, lists: map[string]*listState{}}
+	a := &assembly{controllers: map[types.UID]install.Captured{}, conflicted: map[objects.Ref]bool{}, lists: map[string]*listState{}}
 	lists := a.lists
 	for _, l := range in.Lists {
 		if _, dup := lists[l.ID]; dup || l.ID == "" {
@@ -192,7 +193,7 @@ func (a *assembly) identify(in Input, byRef map[objects.Ref][]observed) {
 		}
 		var d appsv1.Deployment
 		if u := keep(obs).Object; u.GetUID() != "" && convert(u, &d) == nil {
-			a.controllers[d.UID] = &d
+			a.controllers[d.UID] = install.NewCaptured(&d)
 		}
 	}
 }
