@@ -1994,3 +1994,14 @@ Measured on the reference machine, 5 runs per world:
 **Alternatives:** keep 004, 023 and 024 positive with further proof work on `v0.2.1` data (r3's scope; more rounds, a later tag, and still mostly "could not check" on real bundles); model every branch now (r1).
 
 **Consequences:** kgwctl 4c.4's acceptance cases for 004, 023 and 024, its skew case, and parity on those codes cannot pass on `v0.10.0`. kgwctl amends its acceptance or waits for the promotion minors. Promoting a branch is additive; narrowing what decides is a decision entry.
+
+## D-158 — `v0.10.0` claims completeness only for the inputs its decisions read (2026-12-04, bundle library step 4)
+**Status:** accepted by the parent during implementation, owner to confirm; narrows design §5.3 and §13.1, in the same direction as D-157.
+
+**Context:** Two Codex rounds on step 4 (`phases/bundle-library/reviews/step4-codex.md`) found five, then three, P1s in the completeness rules for resource kinds (`resources/`) and the proxy inventory: namespace-list denials at the exact list path, scope taken from another version of the kind, aggregated exclusions, duplicate replica rows. Each fix exposed another case. No `v0.10.0` decision reads these populations: KGWUI-005 and the controller case of 021 read the controller Deployment from `install/` and `workloads/` (design §6.2).
+
+**Decision:** In `v0.10.0`, completeness is claimed only for workload lists (Pods, Deployments, Services, EndpointSlices), Namespaces, and Events (`Filtered`, never `Complete`). Resource kinds, the proxy inventory and CRD metadata are never complete: their lists read `NotCollected` with the note "completeness not evaluated in this release", and snapshot access to them is not OK. Usable `resources/` members whose object matches its path, and whose own group version usable discovery serves, stay observations. CRD metadata is a coverage note only. The completeness rules, with the review findings, move to the promotion requirements (design §7.3) and land with the first promotion that reads those populations.
+
+**Alternatives:** keep fixing the rules case by case (rejected: not converging, and nothing in this release reads the result).
+
+**Consequences:** kgwctl's coverage view shows Gateway API resources as observed but not complete on every `v0.10.0` bundle. Format 0 bundles keep no resource observations, because nothing proves their versions. Step 4 shrinks: the removed completeness code is not shipped.

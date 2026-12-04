@@ -176,9 +176,9 @@ A manifest is whole when `ItemsOmitted`, `ReplicasOmitted`, `CollectorsOmitted`,
 | Workload lists (Pods, Deployments, Services, EndpointSlices) | `workloads/<ns>/<file>.yaml` is usable and decodes as a `List`; every item has the expected kind, that namespace, a name and a UID; no two items share a name or a UID; the namespace is in a non-clipped `WorkloadNamespaces` (or that is nil and the manifest is whole). A failed item check makes the list `NotCollected` and keeps no item |
 | Events | never `Complete`. The record-status mapping below applies first: a `denied` record gives `Denied`, `failed`, `timeout` or `dropped` gives `Failed`, and so on, with no items (review r6). Only a usable record then goes through the workload item checks: it decodes as a `List`, every item is an Event of that namespace with a name and a UID, and no two items share a name or a UID. A usable record that fails decode or these checks is `NotCollected` and keeps no item. The writer drops Events whose latest time is before `Window.Since`, so a list that passes the checks, even an empty one, is `Filtered`, with the filter in the listing domain: `List.Since = Window.Since` (review r4 #3). An empty Events list never proves "no Events" |
 | Namespaces | `WorkloadNamespaces` set and not clipped, and every listed namespace has a usable `namespace.yaml` whose name matches |
-| A resource kind | the manifest is whole; the `resources` collector is `ok`; no record at `resources`, `resources/<group>`, `resources/<group>/<Kind>` or below is not `ok`; every record of the kind is usable and its object matches its path; the kind has at least one record. A served kind with no records is `NotCollected`; exclusions make it `Filtered` |
-| Proxy Pods | `ProxyInventory.Valid()` with status `ok`, and `replicas` equals the proxy replicas listed, each with its records; only in the inventory's own domain |
-| CRDs | `DecodeCRDs` usable and no CRD has `ClippedAnnotations` |
+| A resource kind | **Not evaluated in `v0.10.0` (D-158): lists read `NotCollected`; usable members whose path matches and whose group version usable discovery serves are observations.** When a promotion needs it: the manifest is whole; the `resources` collector is `ok`; no record at `resources`, `resources/<group>`, `resources/<group>/<Kind>` or below is not `ok`; every record of the kind is usable and its object matches its path; the kind has at least one record. A served kind with no records is `NotCollected`; exclusions make it `Filtered` |
+| Proxy Pods | **Not evaluated in `v0.10.0` (D-158).** When a promotion needs it: `ProxyInventory.Valid()` with status `ok`, and `replicas` equals the proxy replicas listed, each with its records; only in the inventory's own domain |
+| CRDs | `DecodeCRDs` usable and no CRD has `ClippedAnnotations`; in `v0.10.0` a coverage note only, never a CRD list (D-158) |
 
 Record statuses: `denied` → `Denied`; `failed`, `timeout`, `dropped` → `Failed`; `skipped`, `disabled` and any evidence reason → `NotCollected`. Format 0: every input in `Missing()` is `NotCollected`. `Observed` stays zero: `capturedAt` is staging time, not a read window (review r3 #5).
 
@@ -266,6 +266,7 @@ Each promotion is an additive minor with its own design note and Codex review. I
 | 002, 014, 017 | the exact current block: listener, route parent or policy ancestor entry, current for the generation, written by the install's controller, through the pack's policy predicates (`own/status.go:176`); for 017 a complete peer population |
 | 013, 015 | message rules (§5.6) |
 | 018 | a numerator from eligible 003 candidates, a complete denominator, and 5 min |
+| Resource kinds and proxy Pods (D-158) | completeness per §5.3, with the step 4 review findings: a record at the exact namespace-list path and its descendants; scope from usable discovery at the member's own group version and kind; overflow exclusions block every kind they could apply to; distinct replica identities, the inventory record itself, and both writer record forms (exact replica path with a matching UID, or a descendant) |
 
 ### 7.4 Convergence
 The result carries `Convergence: "unknown"` for every Gateway (E14).
@@ -374,12 +375,12 @@ Filed 2026-12-04 as [kgwctl#24](https://github.com/DuncanDoyle/kgwctl/issues/24)
 
 | Fixture | Expected coverage |
 |---|---|
-| `writer/clean` | workloads complete in `default` and `kgateway-system`; Gateway, GatewayClass, HTTPRoute complete; other served kinds `NotCollected`; the controller Deployment and the GatewayClass observed twice, one object; the controller Deployment identified |
+| `writer/clean` | workloads complete in `default` and `kgateway-system`; Gateway, GatewayClass, HTTPRoute observed, their lists `NotCollected` (D-158); other served kinds `NotCollected`; the controller Deployment and the GatewayClass observed twice, one object; the controller Deployment identified |
 | `writer/no-endpoints`, `rejected-listener`, `listener-*`, `dump-*`, `dropped-oversize-dump`, `truncated-ok-log` | same as `clean`, plus notes for the inputs not evaluated |
 | `writer/cut-manifest`, `bounded-manifest`, `reader/refused-members`, `reader/outside-bound-cut` | not whole: no resource kind complete; observations still present |
-| `writer/outside-bound` | the controller, its Pods and the `kgateway-system` Gateway observed; proxy Pods complete and empty only in `default`; `backend` outside coverage |
+| `writer/outside-bound` | the controller, its Pods and the `kgateway-system` Gateway observed; proxy Pods `NotCollected` (D-158); `backend` outside coverage |
 | `writer/partial-discovery` | no resource kind complete; `batch/v1` unknown in the resolver and the Catalog |
-| `writer/proxy-inventory-failed`, `proxy-list-empty` | proxy Pods failed; complete and empty |
+| `writer/proxy-inventory-failed`, `proxy-list-empty` | proxy Pods `NotCollected` (D-158) |
 | `writer/reader-role-only`, `identity-changed` | denied captures as notes; the changed Pod's items unusable |
 | `writer/v0.1.1` | format 0: missing inputs `NotCollected`; the Catalog knows no group |
 | `payload/yaml-aliases`, `payload/deep-json` | HTTPRoute not complete; nothing observed: `ok.yaml` has no apiVersion or namespace, so it does not match its path and is no evidence (step 4 review #1); `deep-json`'s `cluster/version.json` not evaluated |
