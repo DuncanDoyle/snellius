@@ -570,7 +570,11 @@ func Example() {
 		}
 	}
 	for _, d := range diffs {
-		fmt.Println(d.Class, d.Recorded.Code)
+		if d.Recorded != nil { // nil for a new-offline finding
+			fmt.Println(d.Class, d.Recorded.Code)
+		} else {
+			fmt.Println(d.Class, d.Recomputed.Code)
+		}
 	}
 	// Output:
 	// kgateway-system.kgateway unknown
