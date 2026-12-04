@@ -43,7 +43,7 @@ func TestResolverAndCatalog(t *testing.T) {
 		{Group: "example.dev", Kind: "Absent", Resource: "absents", Versions: []string{"v1"}, Namespaced: true},
 		{Group: "batch", Kind: "Job", Resource: "jobs", Versions: []string{"v1"}, Namespaced: true},
 	}
-	d := Discovery{GroupVersions: map[string]GroupVersion{
+	d := Discovery{Complete: true, GroupVersions: map[string]GroupVersion{
 		gw + "/v1":       {State: GroupVersionServed, Resources: []Resource{{Name: "httproutes", Kind: "HTTPRoute"}}},
 		gw + "/v1alpha2": {State: GroupVersionServed, Resources: []Resource{{Name: "tcproutes", Kind: "TCPRoute"}}},
 		gw + "/v1alpha3": {State: GroupVersionUnknown},
@@ -121,9 +121,17 @@ func TestCompleteDiscoveryForPackKinds(t *testing.T) {
 	if !cat.Known("pack.example") || !cat.Known("other.example") || cat.Known("failed.example") {
 		t.Error("catalog disagrees with the resolver")
 	}
+	// A partial account: omitted versions unknown, and the Catalog claims no group (re-review #4).
 	d.Complete = false
-	if _, unknown, _ = resolve(d, descs, nil); !unknown[objects.GroupKind{Group: "pack.example", Kind: "Widget"}] {
+	_, unknown, cat = resolve(d, descs, nil)
+	if !unknown[objects.GroupKind{Group: "pack.example", Kind: "Widget"}] {
 		t.Errorf("incomplete discovery: unknown %v; want an omitted group version unknown", unknown)
+	}
+	if cat.Known("pack.example") || cat.Known("other.example") || cat.Complete() {
+		t.Error("incomplete discovery: the Catalog knows a group or claims to be complete")
+	}
+	if notes := discoveryNotes(d, nil); len(notes) != 1 || notes[0].Reason != "not complete: every group is unknown" {
+		t.Errorf("incomplete discovery: notes %+v", notes)
 	}
 }
 

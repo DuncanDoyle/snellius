@@ -52,24 +52,20 @@ func TestFixtureAssembly(t *testing.T) {
 	}
 	kinds := []string{"gateways", "gatewayclasses", "httproutes"}
 
-	ok, known := assembled(t, "writer/clean.tar.gz")
-	for _, r := range kinds {
-		if !ok[gvr(r)] {
-			t.Errorf("clean: %s not readable", r)
+	// Resource kinds are never complete in this release (D-158), so no snapshot reads them.
+	for _, f := range []string{"writer/clean.tar.gz", "writer/outside-bound.tar.gz"} {
+		ok, known := assembled(t, f)
+		for _, r := range kinds {
+			if ok[gvr(r)] {
+				t.Errorf("%s: %s readable", f, r)
+			}
+		}
+		if !known("gateway.networking.k8s.io") || !known("apps") {
+			t.Errorf("%s: a group unknown to the Catalog of a complete discovery", f)
 		}
 	}
-	if ok[gvr("grpcroutes")] || !known("gateway.networking.k8s.io") || !known("apps") {
-		t.Error("clean: GRPCRoute readable, or a group unknown to the Catalog")
-	}
 
-	// Under -n only cluster-scoped kinds can be read whole; namespaced kinds are complete per namespace at most.
-	ok, _ = assembled(t, "writer/outside-bound.tar.gz")
-	if ok[gvr("gateways")] || ok[gvr("httproutes")] || !ok[gvr("gatewayclasses")] {
-		t.Errorf("outside-bound: gateways %v, httproutes %v, gatewayclasses %v; want only GatewayClasses readable",
-			ok[gvr("gateways")], ok[gvr("httproutes")], ok[gvr("gatewayclasses")])
-	}
-
-	ok, known = assembled(t, "writer/partial-discovery.tar.gz")
+	ok, known := assembled(t, "writer/partial-discovery.tar.gz")
 	if known("batch") || !known("apps") || ok[gvr("gateways")] {
 		t.Errorf("partial-discovery: batch known %v, apps known %v, gateways readable %v", known("batch"), known("apps"), ok[gvr("gateways")])
 	}

@@ -65,16 +65,6 @@ func (c coverage) noted(input, reason string) bool {
 	})
 }
 
-// complete returns the IDs of the complete lists whose ID starts with prefix.
-func (c coverage) complete(prefix string) []string {
-	var out []string
-	for _, l := range c.in.Lists {
-		if l.State == offline.Complete && strings.HasPrefix(l.ID, prefix) {
-			out = append(out, l.ID)
-		}
-	}
-	return out
-}
 
 // read converts archive and runs it.
 func read(t *testing.T, archive []byte) coverage {
@@ -132,38 +122,49 @@ func asClean(t *testing.T, c coverage) {
 			t.Errorf("%s: %+v; want filtered at the window's since", id, l)
 		}
 	}
-	if got := c.complete("resources/"); !slices.Equal(got, []string{gatewayList, classList, routeList}) {
-		t.Errorf("complete resource kinds %v; want Gateway, GatewayClass, HTTPRoute only", got)
+	for _, id := range []string{gatewayList, classList, routeList} {
+		if _, ok := c.listOf(id); !ok {
+			t.Errorf("no list %s", id)
+		}
 	}
-	if st := c.state("proxies"); st != offline.Complete {
-		t.Errorf("proxies: %q; want complete", st)
+	if c.observed(gatewayRef) != 1 || c.observed(routeRef) != 1 {
+		t.Error("the Gateway or HTTPRoute not observed once")
 	}
-	if st := c.state(kgwbundle.CRDsPath); st != offline.Complete {
-		t.Errorf("CRDs: %q; want complete", st)
+	if !c.noted(kgwbundle.CRDsPath, "usable, no annotation clipped") {
+		t.Error("no CRD metadata note")
+	}
+	if !c.in.Discovery.Complete {
+		t.Error("discovery from a usable served.json is not complete")
 	}
 	if n, m := c.observed(controllerRef), c.observed(gatewayClassRef); n != 2 || m != 2 {
 		t.Errorf("controller observed %d, GatewayClass %d; want each twice", n, m)
 	}
-	// Observed twice, one object: no list lost its completeness in assembly.
-	for _, id := range slices.Concat(lists, []string{gatewayList, classList, routeList}) {
+	// Observed twice, one object: the workload lists keep completeness in assembly, and the GatewayClass copies agree.
+	for _, id := range lists {
 		if c.noted(id, "") {
 			t.Errorf("%s noted in the result; want complete after assembly", id)
 		}
+	}
+	var copies []string
+	for _, o := range c.in.Observations {
+		if objects.RefOf(o.Object) == gatewayClassRef {
+			copies = append(copies, string(o.Object.GetUID())+"/"+o.Object.GetResourceVersion())
+		}
+	}
+	if len(copies) != 2 || copies[0] != copies[1] || copies[0] == "/" {
+		t.Errorf("GatewayClass copies %v; want one object", copies)
 	}
 	if len(c.in.UnreliableMessages) != 0 {
 		t.Errorf("unreliable %v; want none", c.in.UnreliableMessages)
 	}
 }
 
-// notWhole asserts a manifest that is not whole: no resource kind complete, observations kept.
+// notWhole asserts a manifest that is not whole, with its observations kept.
 func notWhole(observations bool) func(*testing.T, coverage) {
 	return func(t *testing.T, c coverage) {
 		t.Helper()
 		if !c.noted(kgwbundle.ManifestFile, "not whole") {
 			t.Error("no note that the manifest is not whole")
-		}
-		if got := c.complete("resources/"); len(got) != 0 {
-			t.Errorf("complete resource kinds %v; want none", got)
 		}
 		if observations && (c.observed(gatewayRef) == 0 || c.observed(routeRef) == 0) {
 			t.Error("resources not observed; want observations kept")
@@ -216,8 +217,8 @@ var expectations = map[string]func(*testing.T, coverage){
 		if c.observed(controllerRef) == 0 || c.observed(gatewayRef) == 0 || !pods {
 			t.Error("controller, its Pods or the kgateway-system Gateway not observed")
 		}
-		if l, _ := c.listOf("proxies/default"); l.State != offline.Complete || l.Namespace != "default" {
-			t.Errorf("proxies/default: %+v; want complete in default", l)
+		if l, ok := c.listOf("proxies/default"); !ok || l.Namespace != "default" {
+			t.Errorf("proxies/default: %+v; want the inventory's list in default", l)
 		}
 		if _, ok := c.listOf("proxies"); ok {
 			t.Error("a cluster-wide proxy list under -n")
@@ -225,18 +226,10 @@ var expectations = map[string]func(*testing.T, coverage){
 		if !c.noted("namespace backend", "outside the -n bound") {
 			t.Error("no note for namespace backend")
 		}
-		// Under -n default the writer requests default and the install namespace separately;
-		// the kgateway-system Gateway proves only its own namespace.
-		if got := c.complete("resources/"); !slices.Equal(got, []string{gatewayList + "/kgateway-system", classList, routeList + "/default"}) {
-			t.Errorf("complete resource lists %v; want Gateway in kgateway-system, GatewayClass, HTTPRoute in default", got)
-		}
-		if l, _ := c.listOf(gatewayList + "/kgateway-system"); l.Namespace != "kgateway-system" {
-			t.Errorf("Gateway list domain %q; want kgateway-system", l.Namespace)
-		}
 	},
 	"writer/partial-discovery.tar.gz": func(t *testing.T, c coverage) {
-		if got := c.complete("resources/"); len(got) != 0 {
-			t.Errorf("complete resource kinds %v; want none", got)
+		if !c.in.Discovery.Complete {
+			t.Error("a named failure made discovery incomplete")
 		}
 		if gv := c.in.Discovery.GroupVersions["batch/v1"]; gv.State != offline.GroupVersionUnknown {
 			t.Errorf("batch/v1: %+v; want unknown", gv)
@@ -248,16 +241,9 @@ var expectations = map[string]func(*testing.T, coverage){
 			t.Error("no note for batch/v1")
 		}
 	},
-	"writer/proxy-inventory-failed.tar.gz": func(t *testing.T, c coverage) {
-		if st := c.state("proxies"); st != offline.Failed {
-			t.Errorf("proxies: %q; want failed", st)
-		}
-	},
-	"writer/proxy-list-empty.tar.gz": func(t *testing.T, c coverage) {
-		if st := c.state("proxies"); st != offline.Complete {
-			t.Errorf("proxies: %q; want complete and empty", st)
-		}
-	},
+	// The proxy inventory is never complete in this release (D-158); the table loop checks every proxy list.
+	"writer/proxy-inventory-failed.tar.gz": asClean,
+	"writer/proxy-list-empty.tar.gz":       asClean,
 	"writer/reader-role-only.tar.gz": func(t *testing.T, c coverage) {
 		for _, p := range []string{"proxies/kgateway-system/http-a/config_dump.json", "controller/kgateway-system/kgateway-7d9f8b6c5-abcde/logs/kgateway.log"} {
 			if !c.noted(p, "denied") {
@@ -277,17 +263,11 @@ var expectations = map[string]func(*testing.T, coverage){
 				t.Errorf("no note for missing input %s", m)
 			}
 		}
-		if len(c.in.Discovery.GroupVersions) != 0 || !c.noted("discovery", "every group is unknown") {
+		if len(c.in.Discovery.GroupVersions) != 0 || c.in.Discovery.Complete || !c.noted("discovery", "every group is unknown") {
 			t.Errorf("discovery %+v; want none recorded, so the Catalog knows no group", c.in.Discovery)
 		}
-		if got := c.complete("resources/"); len(got) != 0 {
-			t.Errorf("complete resource kinds %v; want none", got)
-		}
-		if st := c.state("proxies"); st != offline.NotCollected {
-			t.Errorf("proxies: %q; want not collected", st)
-		}
-		if st := c.state(kgwbundle.CRDsPath); st != offline.NotCollected {
-			t.Errorf("CRDs: %q; want not collected", st)
+		if !c.noted(kgwbundle.CRDsPath, "not usable") {
+			t.Error("no note that the CRD metadata is not usable")
 		}
 	},
 	// ok.yaml has no apiVersion or namespace, so it does not match its path and is no evidence.
@@ -295,16 +275,16 @@ var expectations = map[string]func(*testing.T, coverage){
 		if len(c.in.Observations) != 0 {
 			t.Errorf("observations %d; want none", len(c.in.Observations))
 		}
-		if l, _ := c.listOf(routeList); l.State == offline.Complete || !strings.Contains(l.Reason, string(kgwbundle.ReasonUndecodable)) {
-			t.Errorf("HTTPRoute: %+v; want not complete, undecodable", l)
+		if !c.noted(routeList+"/default/r.yaml", string(kgwbundle.ReasonUndecodable)) || !c.noted(routeList+"/default/ok.yaml", "does not match its path") {
+			t.Error("no notes for r.yaml and ok.yaml")
 		}
 	},
 	"payload/deep-json.tar.gz": func(t *testing.T, c coverage) {
 		if len(c.in.Observations) != 0 {
 			t.Errorf("observations %d; want none", len(c.in.Observations))
 		}
-		if l, _ := c.listOf(routeList); l.State == offline.Complete || !strings.Contains(l.Reason, "does not match its path") {
-			t.Errorf("HTTPRoute: %+v; want not complete, mismatched", l)
+		if !c.noted(routeList+"/default/ok.yaml", "does not match its path") {
+			t.Error("no note for ok.yaml")
 		}
 		if !c.noted("cluster/version.json", notEvaluated) {
 			t.Error("no note for cluster/version.json")
@@ -355,6 +335,16 @@ func TestConformanceFixtures(t *testing.T) {
 				if l.Kind.Kind == "Event" && l.State == offline.Complete {
 					t.Errorf("%s: an Events list is complete", l.ID)
 				}
+				// D-158: resource kinds and the proxy inventory are never complete in this release.
+				if (strings.HasPrefix(l.ID, "resources/") || strings.HasPrefix(l.ID, "proxies")) && (l.State != offline.NotCollected || l.Reason != notThisRelease) {
+					t.Errorf("%s: %+v; want not collected, %s", l.ID, l, notThisRelease)
+				}
+				if l.ID == kgwbundle.CRDsPath {
+					t.Error("CRD metadata published as a list")
+				}
+			}
+			if !strings.HasPrefix(rel, "payload/") && !slices.ContainsFunc(c.in.Lists, func(l offline.List) bool { return strings.HasPrefix(l.ID, "proxies") }) {
+				t.Error("no proxy inventory list")
 			}
 			want(t, c)
 		})
@@ -491,23 +481,11 @@ func TestBuiltCoverageCases(t *testing.T) {
 			t.Errorf("%s: %q; want not collected", workloadCopy, st)
 		}
 	})
-	t.Run("missing proxy replica record", func(t *testing.T) {
-		drop := func(item map[string]any) {
-			item["items"] = slices.DeleteFunc(item["items"].([]any), func(it any) bool {
-				src, _ := it.(map[string]any)["source"].(map[string]any)
-				return src["pod"] == "http-a"
-			})
-		}
-		c := read(t, rebuild(t, clean, nil, drop))
-		if l, _ := c.listOf("proxies"); l.State != offline.NotCollected || !strings.Contains(l.Reason, "no records") {
-			t.Errorf("proxies: %+v; want not collected, a replica without records", l)
-		}
-	})
 	t.Run("unlisted resource member", func(t *testing.T) {
 		extra := []byte("apiVersion: gateway.networking.k8s.io/v1\nkind: HTTPRoute\nmetadata:\n  name: extra\n  namespace: default\n")
 		c := read(t, addMember(t, clean, routeList+"/default/extra.yaml", extra))
-		if l, _ := c.listOf(routeList); l.State != offline.NotCollected || l.Reason != "a member has no record" {
-			t.Errorf("HTTPRoute: %+v; want not collected", l)
+		if !c.noted(routeList+"/default/extra.yaml", "not evidence") {
+			t.Error("no note for the unlisted member")
 		}
 		if c.observed(objects.Ref{Group: routeRef.Group, Kind: "HTTPRoute", Namespace: "default", Name: "extra"}) != 0 {
 			t.Error("the unlisted member observed")
@@ -583,14 +561,6 @@ func TestBuiltCoverageCases(t *testing.T) {
 			t.Errorf("unreliable %v; want the HTTPRoute only", c.in.UnreliableMessages)
 		}
 	})
-	t.Run("excluded objects", func(t *testing.T) {
-		c := read(t, rebuild(t, clean, nil, func(item map[string]any) {
-			item["excluded"] = []any{map[string]any{"kind": "gateway.networking.k8s.io/HTTPRoute", "reason": "ownership", "count": 2}}
-		}))
-		if st := c.state(routeList); st != offline.Filtered {
-			t.Errorf("HTTPRoute: %q; want filtered", st)
-		}
-	})
 }
 
 // Fix round 1 of the step 4 review: members that prove nothing, scope, overflow
@@ -619,59 +589,22 @@ func TestReviewR1Coverage(t *testing.T) {
 			t.Error("the mismatched member observed")
 		}
 	})
-	t.Run("a second ok record for a member", func(t *testing.T) {
-		dup := func(item map[string]any) {
-			item["items"] = append(item["items"].([]any), map[string]any{"path": example, "size": 1, "contentType": "object", "status": "ok"})
-		}
-		c := read(t, rebuild(t, clean, nil, dup))
-		if st := c.state(routeList); st == offline.Complete {
-			t.Error("HTTPRoute complete with an inconsistent record")
-		}
-	})
 	t.Run("a List in a single-object member", func(t *testing.T) {
 		c := read(t, rebuild(t, clean, map[string]func(string) string{example: indentAsList}))
-		if st := c.state(routeList); st == offline.Complete || c.observed(routeRef) != 0 {
-			t.Errorf("HTTPRoute %q, observed %d; want not complete and not observed", st, c.observed(routeRef))
+		if c.observed(routeRef) != 0 || !c.noted(example, "not one object") {
+			t.Errorf("HTTPRoute observed %d; want not observed, with a note", c.observed(routeRef))
 		}
 	})
-	t.Run("a namespaced kind under _cluster", func(t *testing.T) {
-		moved := renamed(t, rebuild(t, clean, map[string]func(string) string{example: replace(`(?m)^  namespace: default\n`, "")}), example, routeList+"/_cluster/example.yaml")
-		c := read(t, moved)
-		if st := c.state(routeList); st == offline.Complete {
-			t.Error("HTTPRoute complete from a namespaced kind under _cluster")
-		}
-	})
-	t.Run("overflow exclusions", func(t *testing.T) {
-		c := read(t, rebuild(t, clean, nil, func(item map[string]any) {
-			item["excluded"] = []any{map[string]any{"kind": "other", "reason": "ownership", "count": 3}}
-		}))
-		if got := c.complete("resources/"); len(got) != 0 {
-			t.Errorf("complete resource kinds %v; want none", got)
-		}
-	})
-	t.Run("denied proxy record with an empty ok inventory", func(t *testing.T) {
-		deny := func(item map[string]any) {
-			item["items"] = append(item["items"].([]any), map[string]any{"path": "proxies", "status": "denied", "reason": "403"})
-		}
-		c := read(t, rebuild(t, fixture(t, "writer/proxy-list-empty.tar.gz"), nil, deny))
-		if st := c.state("proxies"); st != offline.Denied {
-			t.Errorf("proxies: %q; want denied", st)
-		}
-	})
-	t.Run("proxy replica outside the inventory's domain", func(t *testing.T) {
-		bound := func(item map[string]any) {
-			item["scope"].(map[string]any)["namespace"] = "default"
-			item["proxyInventory"] = map[string]any{"status": "ok", "replicas": 0}
-		}
-		c := read(t, rebuild(t, clean, nil, bound))
-		if st := c.state("proxies/default"); st != offline.Complete {
-			t.Errorf("proxies/default: %q; want complete, the kgateway-system replica ignored", st)
+	t.Run("a version discovery did not serve", func(t *testing.T) {
+		c := read(t, rebuild(t, clean, map[string]func(string) string{example: replace(`gateway.networking.k8s.io/v1\n`, "gateway.networking.k8s.io/v9\n")}))
+		if c.observed(routeRef) != 0 || !c.noted(example, "not served") {
+			t.Errorf("HTTPRoute observed %d; want not observed, with a note", c.observed(routeRef))
 		}
 	})
 	t.Run("clipped CRD annotations", func(t *testing.T) {
 		c := read(t, rebuild(t, clean, map[string]func(string) string{kgwbundle.CRDsPath: replace(`"name":`, `"clippedAnnotations": ["a"], "name":`)}))
-		if st := c.state(kgwbundle.CRDsPath); st != offline.NotCollected {
-			t.Errorf("CRDs: %q; want not collected", st)
+		if !c.noted(kgwbundle.CRDsPath, "clipped") {
+			t.Error("no note for the clipped CRD annotation")
 		}
 	})
 }

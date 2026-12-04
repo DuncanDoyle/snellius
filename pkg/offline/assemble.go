@@ -357,8 +357,8 @@ func resolve(d Discovery, descs []kinds.Descriptor, obs []Observation) ([]kinds.
 			break
 		}
 	}
-	if len(d.GroupVersions) == 0 {
-		return served, unknown, kinds.Catalog{} // knows no group
+	if !d.Complete {
+		return served, unknown, kinds.Catalog{} // a partial account proves no group lacks a kind
 	}
 	var gks []schema.GroupKind
 	var groups []string
@@ -381,8 +381,11 @@ func resolve(d Discovery, descs []kinds.Descriptor, obs []Observation) ([]kinds.
 // reference Catalog knows no group (design §5.5).
 func discoveryNotes(d Discovery, unknown map[objects.GroupKind]bool) []CoverageNote {
 	var out []CoverageNote
-	if len(d.GroupVersions) == 0 {
+	switch {
+	case len(d.GroupVersions) == 0 && !d.Complete:
 		out = append(out, CoverageNote{Input: "discovery", Reason: "not recorded: every group is unknown"})
+	case !d.Complete:
+		out = append(out, CoverageNote{Input: "discovery", Reason: "not complete: every group is unknown"})
 	}
 	for _, gk := range slices.SortedFunc(maps.Keys(unknown), func(x, y objects.GroupKind) int {
 		return cmp.Or(strings.Compare(x.Group, y.Group), strings.Compare(x.Kind, y.Kind))
