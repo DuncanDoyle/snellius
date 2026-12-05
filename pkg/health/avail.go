@@ -22,6 +22,8 @@ const (
 	AvailNotOnVersion Availability = "not-on-version"
 	// AvailNotObserved: nothing to observe, such as a self-managed Gateway's proxies.
 	AvailNotObserved Availability = "not-observed"
+	// AvailNotCollected: the input was not collected in an offline capture.
+	AvailNotCollected Availability = "not-collected"
 )
 
 // NotForThisController is the detail of a check whose input an install has
@@ -38,6 +40,8 @@ func NotAvailable(name string, why Availability, detail string, at time.Time) Ch
 // its checks; "" when a is OK or still syncing.
 func AccessAvailability(a cache.Access) Availability {
 	switch {
+	case a.NotCollected: // offline only; live never sets it
+		return AvailNotCollected
 	case a.Err == "":
 		return ""
 	case a.Denied, strings.HasPrefix(a.Err, "forbidden: "), strings.Contains(a.Err, " is forbidden: "): // message match is a fallback

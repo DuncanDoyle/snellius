@@ -269,8 +269,8 @@ func TestCRDMetadataKeepsGatewayGroups(t *testing.T) {
 	other := testutil.CRDMetadata("widgets.example.com", "", "")
 	w := newOptWorld(t, false, true, nil, []runtime.Object{gw, other,
 		testutil.CRDMetadata("xlistenersets.gateway.networking.x-k8s.io", "v1.4.0", "experimental")}, nil)
-	want := []CRDMeta{{"gateways.gateway.networking.k8s.io", "gateway.networking.k8s.io", "v1.4.0", "standard"},
-		{"xlistenersets.gateway.networking.x-k8s.io", "gateway.networking.x-k8s.io", "v1.4.0", "experimental"}}
+	want := []CRDMeta{{Name: "gateways.gateway.networking.k8s.io", Group: "gateway.networking.k8s.io", BundleVersion: "v1.4.0", Channel: "standard"},
+		{Name: "xlistenersets.gateway.networking.x-k8s.io", Group: "gateway.networking.x-k8s.io", BundleVersion: "v1.4.0", Channel: "experimental"}}
 	if got := w.c.Snapshot().CRDs; !slices.Equal(got, want) {
 		t.Fatalf("CRDs %+v, want %+v", got, want)
 	}

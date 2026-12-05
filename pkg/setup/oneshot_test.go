@@ -118,3 +118,18 @@ func TestReportedVersionThroughThePack(t *testing.T) {
 		}
 	}
 }
+
+// EngineConfig never builds pack collectors: an offline caller runs none (step 3 review #9).
+func TestEngineConfigBuildsNoCollectors(t *testing.T) {
+	built := 0
+	reg := extension.New(extension.WithPack(extension.Pack{Name: "acme", Collectors: []func(extension.CollectorEnv) extension.Collector{
+		func(extension.CollectorEnv) extension.Collector { built++; return named("acme-collector") },
+	}}))
+	before := built // the registry may build one to learn its name
+	if _, err := setup.EngineConfig(nil, setup.Options{}, reg); err != nil {
+		t.Fatal(err)
+	}
+	if built != before {
+		t.Errorf("EngineConfig built %d pack collectors; want none", built-before)
+	}
+}

@@ -24,6 +24,9 @@ var discovery = []string{"DiscoveryClient", "Resolve", "NewMonitor", "Monitor"}
 // allowed is today's Kubernetes provider code, per file, with the reason it
 // may use the forbidden imports. It only shrinks; a new entry needs a reviewed reason.
 var allowed = map[string]string{
+	"internal/cachefacts/events.go":   "Warning Event facts, moved from pkg/cache/events.go",
+	"internal/cachefacts/services.go": "Service facts, moved from pkg/cache/services.go",
+
 	"internal/testutil/clients.go":  "fake clients for tests",
 	"internal/testutil/fixtures.go": "typed fixtures for tests",
 	"pkg/auth/oidc/tokenreview.go":  "TokenReview is the sign-in identity authority (design §4.2)",
@@ -44,6 +47,7 @@ var allowed = map[string]string{
 	"pkg/install/install.go":        "Install carries the controller Deployment and Pods",
 	"pkg/install/scope.go":          "scope from Pod env and Namespace labels",
 	"pkg/install/upstream.go":       "detects controller Deployments",
+	"pkg/offline/assemble.go":       "builds an offline snapshot's Pods, Deployments, Namespaces, Services and EndpointSlices",
 	"pkg/process/kube.go":           "process facts from Pods, Deployments and Events",
 	"pkg/proxystats/kube.go":        "the Kubernetes proxy stats source: proxy Pod targets and transport",
 	"pkg/scopeverify/verify.go":     "Namespace objects for scope",

@@ -1995,6 +1995,34 @@ Measured on the reference machine, 5 runs per world:
 
 **Consequences:** kgwctl 4c.4's acceptance cases for 004, 023 and 024, its skew case, and parity on those codes cannot pass on `v0.10.0`. kgwctl amends its acceptance or waits for the promotion minors. Promoting a branch is additive; narrowing what decides is a decision entry.
 
+## D-158 — `v0.10.0` claims completeness only for the inputs its decisions read (2026-12-04, bundle library step 4)
+**Status:** accepted by the parent during implementation, owner to confirm; narrows design §5.3 and §13.1, in the same direction as D-157.
+
+**Context:** Two Codex rounds on step 4 (`phases/bundle-library/reviews/step4-codex.md`) found five, then three, P1s in the completeness rules for resource kinds (`resources/`) and the proxy inventory: namespace-list denials at the exact list path, scope taken from another version of the kind, aggregated exclusions, duplicate replica rows. Each fix exposed another case. No `v0.10.0` decision reads these populations: KGWUI-005 and the controller case of 021 read the controller Deployment from `install/` and `workloads/` (design §6.2).
+
+**Decision:** In `v0.10.0`, completeness is claimed only for workload lists (Pods, Deployments, Services, EndpointSlices), Namespaces, and Events (`Filtered`, never `Complete`). Resource kinds, the proxy inventory and CRD metadata are never complete: their lists read `NotCollected` with the note "completeness not evaluated in this release", and snapshot access to them is not OK. Usable `resources/` members whose object matches its path, and whose own group version usable discovery serves, stay observations. CRD metadata is a coverage note only. The completeness rules, with the review findings, move to the promotion requirements (design §7.3) and land with the first promotion that reads those populations.
+
+**Alternatives:** keep fixing the rules case by case (rejected: not converging, and nothing in this release reads the result).
+
+**Consequences:** kgwctl's coverage view shows Gateway API resources as observed but not complete on every `v0.10.0` bundle. Format 0 bundles keep no resource observations, because nothing proves their versions. Step 4 shrinks: the removed completeness code is not shipped.
+
+## D-159 — Offline threat model: buggy or partial writer output, not a hostile bundle (2026-12-04, bundle library step 5 and Q8)
+**Status:** accepted by the parent during implementation, owner to confirm.
+
+**Context:** Step 5's seven Codex rounds and the Q8 review kept finding inputs that could clear a recorded finding, each crafted by hand: `-0.0` against `0`, a fractional `json.Number`, an `int32` overflow, an `items` array inside a single object, `.nan`. A bundle is one archive. It also holds the check report that the recorded findings come from, so whoever can craft its objects can also delete a recorded finding. No offline rule can protect a comparison against the author of the bundle.
+
+**Decision:**
+1. **In scope.** Offline runs defend against writer output whose gaps are observable: a cut, filtered, denied, failed, truncated or refused read, a member that does not decode, and copies of one object that disagree. Within the affected evidence domain (the list, or for the controller branches the Deployment copies of that namespace, design §6.2), such output never reads as complete, healthy or cleared (design §1). A read that failed without writing a copy leaves an independent read free to decide.
+2. **Producer guarantee relied on.** For the fields a decision reads, a usable member holds the API server's response for that object, unchanged except for documented redaction and documented projections (such as Namespace files that hold only name and labels; kgwbundle evidence and redaction rules). An omission that leaves bytes identical to a valid API response, such as a field dropped from every copy, is not detectable offline; it is a writer bug for kgwctl to prevent, not a library rule.
+3. **Out of scope.** A bundle crafted to deceive. Its author also controls the check report that recorded findings come from, so no offline rule protects the comparison. Integrity is the reader's job (`kgwbundle.Read`, including how it decodes YAML numbers) and the job of how the bundle was obtained.
+4. **Two general rules** cover malformed encodings at Snellius's first decode of the reader's output, for bundle and plain input alike (design §5.4, §10): (a) an observation of a kind assembly converts is evidence only when every value at a path the typed schema knows reads back unchanged through raw → typed → raw, with null, empty and zero counted as absent and unknown paths ignored; the JSON read-back must also reach a fixed point; (b) an observation that is unusable for any reason keeps its UID as a claim that conflicts every other copy, recovered from the raw payload when the evidence gate rejects it, and where no bounded recovery is possible its list is not complete.
+5. Findings that need a crafted encoding are out of scope for `v0.10.0` unless they break rule 4.
+6. **Clean-capture gate (amended during Q8).** Routing every rejected copy to its namespace kept leaking at the edges (Q8 reviews r4–r6). So 005 and the controller case of 021 decide only on a clean capture: a whole manifest (except `InstallsOmitted` alone), no member unlisted, refused, uncommitted, rejected or unusable anywhere, usable discovery, no observation dropped at normalization, and no conflicted object. Any observable gap anywhere makes both branches read "could not check" for every install. Coverage and observations are reported as before.
+
+**Alternatives:** keep patching each crafted case (rejected: not converging, and it buys no protection against an author who controls the recorded findings).
+
+**Consequences:** kgwctl and Snellius bundle mode should state that offline results are only as trustworthy as the bundle's origin. A signed or checksummed bundle is a kgwctl topic, not a library one.
+
 ## D-160 — Structured rejections and a controller-scoped evidence rule (2026-12-05, bundle library phase review)
 **Status:** accepted (owner, 2026-12-05: "Approve"); implemented in planned sub-phase B.1 (`phases/bundle-library/phase-B.1-brief.md`).
 

@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
+	"github.com/DuncanDoyle/snellius/internal/comparekey"
 	"github.com/DuncanDoyle/snellius/pkg/cache"
 	"github.com/DuncanDoyle/snellius/pkg/ctrllogs"
 	"github.com/DuncanDoyle/snellius/pkg/health/own"
@@ -77,6 +78,8 @@ func accessText(a cache.Access) string {
 		return "access denied"
 	case AvailFailing:
 		return "the watch is failing"
+	case AvailNotCollected:
+		return "not collected"
 	}
 	return "not synced yet"
 }
@@ -209,7 +212,14 @@ func (c controllerCheck) Run(ctx RunContext) ([]Finding, CheckResult) {
 		return nil, NotAvailable(c.Name(), AvailNotObserved, NotForThisController, in.Now)
 	}
 	if f, bad := notReady(d, CodeControllerNotReady, "controller-not-ready", "Controller", in.Install.ID(), in.workloads()); bad {
-		f.Resource = &objects.Ref{Group: "apps", Kind: "Deployment", Namespace: d.Namespace, Name: d.Name}
+		r := controllerRef(d)
+		f.Resource = &r
+		reason := comparekey.ReasonNotReady
+		if Desired(d) == 0 {
+			reason = comparekey.ReasonScaledToZero
+		}
+		f.branch = comparekey.BranchControllerNotReady
+		f.Compare = &CompareData{Key: comparekey.Key(in.Install.ID(), CodeControllerNotReady, comparekey.BranchControllerNotReady, r, ""), Reason: reason}
 		if in.Process != nil {
 			addNotReadyFacts(&f, &in.Process.Controller, d.Namespace, d.Status.ReadyReplicas, Desired(d))
 		}
@@ -237,6 +247,14 @@ func notReady(d *appsv1.Deployment, code, slug, what, inst string, workloads boo
 		msg = fmt.Sprintf("%s not ready (%d of %d replicas)", what, d.Status.ReadyReplicas, want)
 	}
 	return Finding{Code: code, Slug: slug, Severity: SeverityError, Install: inst, Message: msg}, true
+}
+
+// scaledToZero reports whether d's spec asks for 0 replicas.
+func scaledToZero(d *appsv1.Deployment) bool { return d.Spec.Replicas != nil && *d.Spec.Replicas == 0 }
+
+// controllerRef is the ref of controller Deployment d.
+func controllerRef(d *appsv1.Deployment) objects.Ref {
+	return objects.Ref{Group: "apps", Kind: "Deployment", Namespace: d.Namespace, Name: d.Name}
 }
 
 // Desired returns d's desired replicas; an unset count defaults to 1.

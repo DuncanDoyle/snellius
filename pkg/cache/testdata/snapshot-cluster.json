@@ -1,0 +1,911 @@
+{
+  "access": {
+    "/v1, Resource=events": {
+      "ok": true
+    },
+    "/v1, Resource=namespaces": {
+      "ok": true
+    },
+    "/v1, Resource=pods": {
+      "ok": true
+    },
+    "/v1, Resource=pods#proxy": {
+      "ok": true
+    },
+    "/v1, Resource=services": {
+      "ok": true
+    },
+    "apiextensions.k8s.io/v1, Resource=customresourcedefinitions": {
+      "ok": true
+    },
+    "apps/v1, Resource=deployments": {
+      "ok": true
+    },
+    "discovery.k8s.io/v1, Resource=endpointslices": {
+      "ok": true
+    },
+    "gateway.kgateway.dev/v1alpha1, Resource=backendconfigpolicies": {
+      "ok": true
+    },
+    "gateway.kgateway.dev/v1alpha1, Resource=backends": {
+      "ok": true
+    },
+    "gateway.kgateway.dev/v1alpha1, Resource=directresponses": {
+      "ok": true
+    },
+    "gateway.kgateway.dev/v1alpha1, Resource=gatewayextensions": {
+      "ok": true
+    },
+    "gateway.kgateway.dev/v1alpha1, Resource=gatewayparameters": {
+      "ok": true
+    },
+    "gateway.kgateway.dev/v1alpha1, Resource=httplistenerpolicies": {
+      "ok": true
+    },
+    "gateway.kgateway.dev/v1alpha1, Resource=listenerpolicies": {
+      "ok": true
+    },
+    "gateway.kgateway.dev/v1alpha1, Resource=trafficpolicies": {
+      "ok": true
+    },
+    "gateway.networking.k8s.io/v1, Resource=backendtlspolicies": {
+      "ok": true
+    },
+    "gateway.networking.k8s.io/v1, Resource=gatewayclasses": {
+      "ok": true
+    },
+    "gateway.networking.k8s.io/v1, Resource=gateways": {
+      "ok": true
+    },
+    "gateway.networking.k8s.io/v1, Resource=grpcroutes": {
+      "ok": true
+    },
+    "gateway.networking.k8s.io/v1, Resource=httproutes": {
+      "ok": true
+    },
+    "gateway.networking.k8s.io/v1, Resource=listenersets": {
+      "ok": true
+    },
+    "gateway.networking.k8s.io/v1, Resource=referencegrants": {
+      "ok": true
+    },
+    "gateway.networking.k8s.io/v1, Resource=tcproutes": {
+      "ok": true
+    },
+    "gateway.networking.k8s.io/v1, Resource=tlsroutes": {
+      "ok": true
+    },
+    "gateway.networking.x-k8s.io/v1alpha1, Resource=xlistenersets": {
+      "ok": true
+    }
+  },
+  "crds": [
+    {
+      "Name": "gateways.gateway.networking.k8s.io",
+      "Group": "gateway.networking.k8s.io",
+      "BundleVersion": "v1.4.0",
+      "Channel": "standard"
+    }
+  ],
+  "deployments": [
+    {
+      "metadata": {
+        "name": "kgateway",
+        "namespace": "kgateway-system",
+        "uid": "deploy/kgateway-system/kgateway",
+        "creationTimestamp": "2026-10-17T11:00:00Z",
+        "labels": {
+          "app.kubernetes.io/component": "controller",
+          "app.kubernetes.io/instance": "kgateway",
+          "app.kubernetes.io/name": "kgateway",
+          "app.kubernetes.io/version": "2.4.7",
+          "kgateway": "kgateway"
+        }
+      },
+      "spec": {
+        "replicas": 1,
+        "selector": {
+          "matchLabels": {
+            "app.kubernetes.io/instance": "kgateway",
+            "app.kubernetes.io/name": "kgateway",
+            "kgateway": "kgateway"
+          }
+        },
+        "template": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/component": "controller",
+              "app.kubernetes.io/instance": "kgateway",
+              "app.kubernetes.io/name": "kgateway",
+              "kgateway": "kgateway"
+            }
+          },
+          "spec": {
+            "containers": [
+              {
+                "name": "kgateway",
+                "image": "cr.kgateway.dev/kgateway-dev/kgateway:v2.4.7",
+                "ports": [
+                  {
+                    "name": "metrics",
+                    "containerPort": 9092
+                  }
+                ],
+                "resources": {}
+              }
+            ]
+          }
+        },
+        "strategy": {}
+      },
+      "status": {
+        "replicas": 1,
+        "readyReplicas": 1
+      }
+    }
+  ],
+  "endpointSlices": [
+    {
+      "Namespace": "infra",
+      "Service": "edge",
+      "Ports": [],
+      "Ready": [],
+      "Total": 1,
+      "AddressType": "IPv4"
+    },
+    {
+      "Namespace": "shop",
+      "Service": "web",
+      "Ports": [],
+      "Ready": [],
+      "Total": 2,
+      "AddressType": "IPv4"
+    }
+  ],
+  "eventDeltas": {
+    "pod/infra/edge-abc-0": [
+      {
+        "At": "2026-10-17T12:00:00Z",
+        "Reason": "BackOff",
+        "Delta": 1
+      }
+    ]
+  },
+  "eventHistoryUnknown": {
+    "pod/infra/edge-abc-0": true,
+    "pod/kgateway-system/kgateway-0": true
+  },
+  "events": [
+    {
+      "UID": "event/infra/p1",
+      "PodUID": "pod/infra/edge-abc-0",
+      "Namespace": "infra",
+      "Reason": "Unhealthy",
+      "Count": 1,
+      "First": "2026-10-17T11:59:00Z",
+      "Last": "2026-10-17T11:59:00Z",
+      "SeriesCount": 0,
+      "SeriesLast": "0001-01-01T00:00:00Z"
+    },
+    {
+      "UID": "event/infra/p2",
+      "PodUID": "pod/infra/edge-abc-0",
+      "Namespace": "infra",
+      "Reason": "BackOff",
+      "Count": 1,
+      "First": "2026-10-17T12:00:00Z",
+      "Last": "2026-10-17T12:00:00Z",
+      "SeriesCount": 1,
+      "SeriesLast": "2026-10-17T12:00:00Z"
+    },
+    {
+      "UID": "event/kgateway-system/c1",
+      "PodUID": "pod/kgateway-system/kgateway-0",
+      "Namespace": "kgateway-system",
+      "Reason": "BackOff",
+      "Count": 1,
+      "First": "2026-10-17T11:59:00Z",
+      "Last": "2026-10-17T11:59:00Z",
+      "SeriesCount": 0,
+      "SeriesLast": "0001-01-01T00:00:00Z"
+    }
+  ],
+  "eventsCapped": false,
+  "fingerprint": {
+    "Kinds": {
+      "/v1, Resource=events": {
+        "Count": 3,
+        "Hash": 2117348578183358470
+      },
+      "/v1, Resource=namespaces": {
+        "Count": 3,
+        "Hash": 3272667156554204593
+      },
+      "/v1, Resource=pods": {
+        "Count": 1,
+        "Hash": 877520803224609785
+      },
+      "/v1, Resource=pods#proxy": {
+        "Count": 1,
+        "Hash": 6645824007149736953
+      },
+      "/v1, Resource=services": {
+        "Count": 2,
+        "Hash": 14258085123753310785
+      },
+      "apiextensions.k8s.io/v1, Resource=customresourcedefinitions": {
+        "Count": 1,
+        "Hash": 13189084617749515480
+      },
+      "apps/v1, Resource=deployments": {
+        "Count": 1,
+        "Hash": 1930914660450744463
+      },
+      "discovery.k8s.io/v1, Resource=endpointslices": {
+        "Count": 2,
+        "Hash": 7187304711089101184
+      },
+      "gateway.kgateway.dev/v1alpha1, Resource=backendconfigpolicies": {
+        "Count": 0,
+        "Hash": 0
+      },
+      "gateway.kgateway.dev/v1alpha1, Resource=backends": {
+        "Count": 0,
+        "Hash": 0
+      },
+      "gateway.kgateway.dev/v1alpha1, Resource=directresponses": {
+        "Count": 0,
+        "Hash": 0
+      },
+      "gateway.kgateway.dev/v1alpha1, Resource=gatewayextensions": {
+        "Count": 0,
+        "Hash": 0
+      },
+      "gateway.kgateway.dev/v1alpha1, Resource=gatewayparameters": {
+        "Count": 0,
+        "Hash": 0
+      },
+      "gateway.kgateway.dev/v1alpha1, Resource=httplistenerpolicies": {
+        "Count": 0,
+        "Hash": 0
+      },
+      "gateway.kgateway.dev/v1alpha1, Resource=listenerpolicies": {
+        "Count": 0,
+        "Hash": 0
+      },
+      "gateway.kgateway.dev/v1alpha1, Resource=trafficpolicies": {
+        "Count": 0,
+        "Hash": 0
+      },
+      "gateway.networking.k8s.io/v1, Resource=backendtlspolicies": {
+        "Count": 0,
+        "Hash": 0
+      },
+      "gateway.networking.k8s.io/v1, Resource=gatewayclasses": {
+        "Count": 1,
+        "Hash": 9816583779962296644
+      },
+      "gateway.networking.k8s.io/v1, Resource=gateways": {
+        "Count": 1,
+        "Hash": 13688438770112961539
+      },
+      "gateway.networking.k8s.io/v1, Resource=grpcroutes": {
+        "Count": 0,
+        "Hash": 0
+      },
+      "gateway.networking.k8s.io/v1, Resource=httproutes": {
+        "Count": 2,
+        "Hash": 15049676861810963251
+      },
+      "gateway.networking.k8s.io/v1, Resource=listenersets": {
+        "Count": 0,
+        "Hash": 0
+      },
+      "gateway.networking.k8s.io/v1, Resource=referencegrants": {
+        "Count": 0,
+        "Hash": 0
+      },
+      "gateway.networking.k8s.io/v1, Resource=tcproutes": {
+        "Count": 0,
+        "Hash": 0
+      },
+      "gateway.networking.k8s.io/v1, Resource=tlsroutes": {
+        "Count": 0,
+        "Hash": 0
+      },
+      "gateway.networking.x-k8s.io/v1alpha1, Resource=xlistenersets": {
+        "Count": 0,
+        "Hash": 0
+      }
+    },
+    "Access": {
+      "/v1, Resource=events": {
+        "ok": true
+      },
+      "/v1, Resource=namespaces": {
+        "ok": true
+      },
+      "/v1, Resource=pods": {
+        "ok": true
+      },
+      "/v1, Resource=pods#proxy": {
+        "ok": true
+      },
+      "/v1, Resource=services": {
+        "ok": true
+      },
+      "apiextensions.k8s.io/v1, Resource=customresourcedefinitions": {
+        "ok": true
+      },
+      "apps/v1, Resource=deployments": {
+        "ok": true
+      },
+      "discovery.k8s.io/v1, Resource=endpointslices": {
+        "ok": true
+      },
+      "gateway.kgateway.dev/v1alpha1, Resource=backendconfigpolicies": {
+        "ok": true
+      },
+      "gateway.kgateway.dev/v1alpha1, Resource=backends": {
+        "ok": true
+      },
+      "gateway.kgateway.dev/v1alpha1, Resource=directresponses": {
+        "ok": true
+      },
+      "gateway.kgateway.dev/v1alpha1, Resource=gatewayextensions": {
+        "ok": true
+      },
+      "gateway.kgateway.dev/v1alpha1, Resource=gatewayparameters": {
+        "ok": true
+      },
+      "gateway.kgateway.dev/v1alpha1, Resource=httplistenerpolicies": {
+        "ok": true
+      },
+      "gateway.kgateway.dev/v1alpha1, Resource=listenerpolicies": {
+        "ok": true
+      },
+      "gateway.kgateway.dev/v1alpha1, Resource=trafficpolicies": {
+        "ok": true
+      },
+      "gateway.networking.k8s.io/v1, Resource=backendtlspolicies": {
+        "ok": true
+      },
+      "gateway.networking.k8s.io/v1, Resource=gatewayclasses": {
+        "ok": true
+      },
+      "gateway.networking.k8s.io/v1, Resource=gateways": {
+        "ok": true
+      },
+      "gateway.networking.k8s.io/v1, Resource=grpcroutes": {
+        "ok": true
+      },
+      "gateway.networking.k8s.io/v1, Resource=httproutes": {
+        "ok": true
+      },
+      "gateway.networking.k8s.io/v1, Resource=listenersets": {
+        "ok": true
+      },
+      "gateway.networking.k8s.io/v1, Resource=referencegrants": {
+        "ok": true
+      },
+      "gateway.networking.k8s.io/v1, Resource=tcproutes": {
+        "ok": true
+      },
+      "gateway.networking.k8s.io/v1, Resource=tlsroutes": {
+        "ok": true
+      },
+      "gateway.networking.x-k8s.io/v1alpha1, Resource=xlistenersets": {
+        "ok": true
+      }
+    },
+    "NamespaceAccess": null
+  },
+  "mode": "watch",
+  "namespaceAccess": null,
+  "namespaces": [
+    {
+      "metadata": {
+        "name": "infra",
+        "uid": "ns/infra"
+      },
+      "spec": {},
+      "status": {}
+    },
+    {
+      "metadata": {
+        "name": "kgateway-system",
+        "uid": "ns/kgateway-system"
+      },
+      "spec": {},
+      "status": {}
+    },
+    {
+      "metadata": {
+        "name": "shop",
+        "uid": "ns/shop"
+      },
+      "spec": {},
+      "status": {}
+    }
+  ],
+  "objects": {
+    "gateway.networking.k8s.io/v1, Resource=gatewayclasses": [
+      {
+        "apiVersion": "gateway.networking.k8s.io/v1",
+        "kind": "GatewayClass",
+        "metadata": {
+          "creationTimestamp": "2026-10-17T11:00:00Z",
+          "generation": 1,
+          "name": "kgateway",
+          "uid": "GatewayClass//kgateway"
+        },
+        "spec": {
+          "controllerName": "kgateway.dev/kgateway"
+        },
+        "status": {
+          "conditions": [
+            {
+              "lastTransitionTime": "2026-10-17T11:00:00Z",
+              "message": "",
+              "observedGeneration": 1,
+              "reason": "Accepted",
+              "status": "True",
+              "type": "Accepted"
+            }
+          ]
+        }
+      }
+    ],
+    "gateway.networking.k8s.io/v1, Resource=gateways": [
+      {
+        "apiVersion": "gateway.networking.k8s.io/v1",
+        "kind": "Gateway",
+        "metadata": {
+          "creationTimestamp": "2026-10-17T11:00:00Z",
+          "generation": 1,
+          "name": "edge",
+          "namespace": "infra",
+          "uid": "Gateway/infra/edge"
+        },
+        "spec": {
+          "gatewayClassName": "kgateway",
+          "listeners": [
+            {
+              "allowedRoutes": {
+                "namespaces": {
+                  "from": "All"
+                }
+              },
+              "name": "http",
+              "port": 8080,
+              "protocol": "HTTP"
+            }
+          ]
+        },
+        "status": {
+          "addresses": [
+            {
+              "type": "IPAddress",
+              "value": "10.0.0.1"
+            }
+          ],
+          "conditions": [
+            {
+              "lastTransitionTime": "2026-10-17T11:00:00Z",
+              "message": "",
+              "observedGeneration": 1,
+              "reason": "Accepted",
+              "status": "True",
+              "type": "Accepted"
+            },
+            {
+              "lastTransitionTime": "2026-10-17T11:00:00Z",
+              "message": "",
+              "observedGeneration": 1,
+              "reason": "Programmed",
+              "status": "True",
+              "type": "Programmed"
+            }
+          ],
+          "listeners": [
+            {
+              "attachedRoutes": 0,
+              "conditions": [
+                {
+                  "lastTransitionTime": "2026-10-17T11:00:00Z",
+                  "message": "",
+                  "observedGeneration": 1,
+                  "reason": "Accepted",
+                  "status": "True",
+                  "type": "Accepted"
+                },
+                {
+                  "lastTransitionTime": "2026-10-17T11:00:00Z",
+                  "message": "",
+                  "observedGeneration": 1,
+                  "reason": "Programmed",
+                  "status": "True",
+                  "type": "Programmed"
+                }
+              ],
+              "name": "http",
+              "supportedKinds": []
+            }
+          ]
+        }
+      }
+    ],
+    "gateway.networking.k8s.io/v1, Resource=httproutes": [
+      {
+        "apiVersion": "gateway.networking.k8s.io/v1",
+        "kind": "HTTPRoute",
+        "metadata": {
+          "creationTimestamp": "2026-10-17T11:00:00Z",
+          "generation": 1,
+          "name": "a",
+          "namespace": "shop",
+          "uid": "HTTPRoute/shop/a"
+        },
+        "spec": {
+          "parentRefs": [
+            {
+              "group": "gateway.networking.k8s.io",
+              "kind": "Gateway",
+              "name": "edge",
+              "namespace": "infra"
+            }
+          ]
+        },
+        "status": {
+          "parents": []
+        }
+      },
+      {
+        "apiVersion": "gateway.networking.k8s.io/v1",
+        "kind": "HTTPRoute",
+        "metadata": {
+          "creationTimestamp": "2026-10-17T11:00:00Z",
+          "generation": 1,
+          "name": "b",
+          "namespace": "shop",
+          "uid": "HTTPRoute/shop/b"
+        },
+        "spec": {
+          "parentRefs": [
+            {
+              "group": "gateway.networking.k8s.io",
+              "kind": "Gateway",
+              "name": "edge",
+              "namespace": "infra"
+            }
+          ]
+        },
+        "status": {
+          "parents": []
+        }
+      }
+    ]
+  },
+  "pods": [
+    {
+      "metadata": {
+        "name": "kgateway-0",
+        "namespace": "kgateway-system",
+        "uid": "pod/kgateway-system/kgateway-0",
+        "labels": {
+          "app.kubernetes.io/component": "controller",
+          "app.kubernetes.io/instance": "kgateway",
+          "app.kubernetes.io/name": "kgateway",
+          "kgateway": "kgateway"
+        }
+      },
+      "spec": {
+        "containers": [
+          {
+            "name": "kgateway",
+            "image": "cr.kgateway.dev/kgateway-dev/kgateway:v2.4.7",
+            "ports": [
+              {
+                "name": "metrics",
+                "containerPort": 9092
+              }
+            ],
+            "resources": {}
+          }
+        ]
+      },
+      "status": {
+        "phase": "Running",
+        "conditions": [
+          {
+            "type": "Ready",
+            "status": "True",
+            "lastProbeTime": null,
+            "lastTransitionTime": null
+          }
+        ],
+        "podIP": "10.1.0.5"
+      }
+    }
+  ],
+  "proxyPods": [
+    {
+      "metadata": {
+        "name": "edge-abc-0",
+        "namespace": "infra",
+        "uid": "pod/infra/edge-abc-0",
+        "creationTimestamp": "2026-10-17T11:00:00Z",
+        "labels": {
+          "app.kubernetes.io/component": "proxy",
+          "app.kubernetes.io/name": "edge",
+          "gateway.networking.k8s.io/gateway-name": "edge",
+          "kgateway": "kube-gateway",
+          "pod-template-hash": "abc"
+        },
+        "ownerReferences": [
+          {
+            "apiVersion": "apps/v1",
+            "kind": "ReplicaSet",
+            "name": "edge-abc",
+            "uid": "",
+            "controller": true
+          }
+        ]
+      },
+      "spec": {
+        "containers": [
+          {
+            "name": "envoy",
+            "image": "cr.kgateway.dev/kgateway-dev/envoy-wrapper:v2.4.7",
+            "resources": {}
+          }
+        ]
+      },
+      "status": {
+        "phase": "Running",
+        "conditions": [
+          {
+            "type": "Ready",
+            "status": "True",
+            "lastProbeTime": null,
+            "lastTransitionTime": null
+          }
+        ],
+        "podIP": "10.2.0.1",
+        "containerStatuses": [
+          {
+            "name": "envoy",
+            "state": {},
+            "lastState": {},
+            "ready": true,
+            "restartCount": 0,
+            "image": "",
+            "imageID": ""
+          }
+        ]
+      }
+    }
+  ],
+  "requestedNamespaces": null,
+  "services": [
+    {
+      "Namespace": "infra",
+      "Name": "edge",
+      "Type": "",
+      "Ports": [
+        {
+          "Name": "http",
+          "Port": 80,
+          "Target": 80,
+          "Protocol": "TCP",
+          "TargetName": ""
+        }
+      ]
+    },
+    {
+      "Namespace": "shop",
+      "Name": "web",
+      "Type": "",
+      "Ports": [
+        {
+          "Name": "http",
+          "Port": 80,
+          "Target": 80,
+          "Protocol": "TCP",
+          "TargetName": ""
+        }
+      ]
+    }
+  ],
+  "source": {
+    "Kinds": {
+      "/v1, Resource=events": {
+        "Count": 3,
+        "Hash": 2117348578183358470
+      },
+      "/v1, Resource=namespaces": {
+        "Count": 3,
+        "Hash": 3272667156554204593
+      },
+      "/v1, Resource=pods": {
+        "Count": 1,
+        "Hash": 877520803224609785
+      },
+      "/v1, Resource=pods#proxy": {
+        "Count": 1,
+        "Hash": 6645824007149736953
+      },
+      "/v1, Resource=services": {
+        "Count": 2,
+        "Hash": 14258085123753310785
+      },
+      "apiextensions.k8s.io/v1, Resource=customresourcedefinitions": {
+        "Count": 1,
+        "Hash": 13189084617749515480
+      },
+      "apps/v1, Resource=deployments": {
+        "Count": 1,
+        "Hash": 1930914660450744463
+      },
+      "discovery.k8s.io/v1, Resource=endpointslices": {
+        "Count": 2,
+        "Hash": 7187304711089101184
+      },
+      "gateway.kgateway.dev/v1alpha1, Resource=backendconfigpolicies": {
+        "Count": 0,
+        "Hash": 0
+      },
+      "gateway.kgateway.dev/v1alpha1, Resource=backends": {
+        "Count": 0,
+        "Hash": 0
+      },
+      "gateway.kgateway.dev/v1alpha1, Resource=directresponses": {
+        "Count": 0,
+        "Hash": 0
+      },
+      "gateway.kgateway.dev/v1alpha1, Resource=gatewayextensions": {
+        "Count": 0,
+        "Hash": 0
+      },
+      "gateway.kgateway.dev/v1alpha1, Resource=gatewayparameters": {
+        "Count": 0,
+        "Hash": 0
+      },
+      "gateway.kgateway.dev/v1alpha1, Resource=httplistenerpolicies": {
+        "Count": 0,
+        "Hash": 0
+      },
+      "gateway.kgateway.dev/v1alpha1, Resource=listenerpolicies": {
+        "Count": 0,
+        "Hash": 0
+      },
+      "gateway.kgateway.dev/v1alpha1, Resource=trafficpolicies": {
+        "Count": 0,
+        "Hash": 0
+      },
+      "gateway.networking.k8s.io/v1, Resource=backendtlspolicies": {
+        "Count": 0,
+        "Hash": 0
+      },
+      "gateway.networking.k8s.io/v1, Resource=gatewayclasses": {
+        "Count": 1,
+        "Hash": 9816583779962296644
+      },
+      "gateway.networking.k8s.io/v1, Resource=gateways": {
+        "Count": 1,
+        "Hash": 13688438770112961539
+      },
+      "gateway.networking.k8s.io/v1, Resource=grpcroutes": {
+        "Count": 0,
+        "Hash": 0
+      },
+      "gateway.networking.k8s.io/v1, Resource=httproutes": {
+        "Count": 2,
+        "Hash": 15049676861810963251
+      },
+      "gateway.networking.k8s.io/v1, Resource=listenersets": {
+        "Count": 0,
+        "Hash": 0
+      },
+      "gateway.networking.k8s.io/v1, Resource=referencegrants": {
+        "Count": 0,
+        "Hash": 0
+      },
+      "gateway.networking.k8s.io/v1, Resource=tcproutes": {
+        "Count": 0,
+        "Hash": 0
+      },
+      "gateway.networking.k8s.io/v1, Resource=tlsroutes": {
+        "Count": 0,
+        "Hash": 0
+      },
+      "gateway.networking.x-k8s.io/v1alpha1, Resource=xlistenersets": {
+        "Count": 0,
+        "Hash": 0
+      }
+    },
+    "Access": {
+      "/v1, Resource=events": {
+        "ok": true
+      },
+      "/v1, Resource=namespaces": {
+        "ok": true
+      },
+      "/v1, Resource=pods": {
+        "ok": true
+      },
+      "/v1, Resource=pods#proxy": {
+        "ok": true
+      },
+      "/v1, Resource=services": {
+        "ok": true
+      },
+      "apiextensions.k8s.io/v1, Resource=customresourcedefinitions": {
+        "ok": true
+      },
+      "apps/v1, Resource=deployments": {
+        "ok": true
+      },
+      "discovery.k8s.io/v1, Resource=endpointslices": {
+        "ok": true
+      },
+      "gateway.kgateway.dev/v1alpha1, Resource=backendconfigpolicies": {
+        "ok": true
+      },
+      "gateway.kgateway.dev/v1alpha1, Resource=backends": {
+        "ok": true
+      },
+      "gateway.kgateway.dev/v1alpha1, Resource=directresponses": {
+        "ok": true
+      },
+      "gateway.kgateway.dev/v1alpha1, Resource=gatewayextensions": {
+        "ok": true
+      },
+      "gateway.kgateway.dev/v1alpha1, Resource=gatewayparameters": {
+        "ok": true
+      },
+      "gateway.kgateway.dev/v1alpha1, Resource=httplistenerpolicies": {
+        "ok": true
+      },
+      "gateway.kgateway.dev/v1alpha1, Resource=listenerpolicies": {
+        "ok": true
+      },
+      "gateway.kgateway.dev/v1alpha1, Resource=trafficpolicies": {
+        "ok": true
+      },
+      "gateway.networking.k8s.io/v1, Resource=backendtlspolicies": {
+        "ok": true
+      },
+      "gateway.networking.k8s.io/v1, Resource=gatewayclasses": {
+        "ok": true
+      },
+      "gateway.networking.k8s.io/v1, Resource=gateways": {
+        "ok": true
+      },
+      "gateway.networking.k8s.io/v1, Resource=grpcroutes": {
+        "ok": true
+      },
+      "gateway.networking.k8s.io/v1, Resource=httproutes": {
+        "ok": true
+      },
+      "gateway.networking.k8s.io/v1, Resource=listenersets": {
+        "ok": true
+      },
+      "gateway.networking.k8s.io/v1, Resource=referencegrants": {
+        "ok": true
+      },
+      "gateway.networking.k8s.io/v1, Resource=tcproutes": {
+        "ok": true
+      },
+      "gateway.networking.k8s.io/v1, Resource=tlsroutes": {
+        "ok": true
+      },
+      "gateway.networking.x-k8s.io/v1alpha1, Resource=xlistenersets": {
+        "ok": true
+      }
+    },
+    "NamespaceAccess": null
+  },
+  "synced": true,
+  "takenAt": "2026-10-17T12:00:00Z"
+}

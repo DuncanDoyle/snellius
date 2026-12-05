@@ -207,7 +207,11 @@ func TestServedSecureModeRequiresSession(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	eventually(t, "an install in the model", func() bool { return len(a.Engine.Installs()) > 0 })
+	// /api/v1/installs answers 503 until the published model is synced.
+	eventually(t, "a synced model with an install", func() bool {
+		p := a.Engine.Current()
+		return p != nil && p.Model.Snapshot.Synced && len(a.Engine.Installs()) > 0
+	})
 	addr := ls.main.Addr().String()
 	signIn := httptest.NewRecorder()
 	a.sessions.Complete(signIn, httptest.NewRequest("GET", "/auth/callback", nil), oidc.Result{Identity: oidc.Identity{Username: "u"},
