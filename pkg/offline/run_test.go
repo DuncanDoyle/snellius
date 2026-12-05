@@ -62,18 +62,10 @@ func TestDownstreamHoldCouldNotCheck(t *testing.T) {
 			t.Errorf("findings %+v, state %s; want no downstream finding and unknown", ir.Findings, ir.State)
 		}
 	}
-	// One Compute per run, each at the capture end: the hold never matures.
-	if len(seen) != 2 || !seen[0].Equal(end) || !seen[1].Equal(end) {
-		t.Errorf("the check saw %v; want the capture end once per run", seen)
-	}
-	// The dependant reads the rewritten output: could not check, with no hold.
-	if len(got) != 2 {
-		t.Fatalf("the dependant read the output %d times; want once per run", len(got))
-	}
-	for _, cr := range got {
-		if cr.OK || cr.Unavailable != health.AvailNotCollected || cr.Hold != nil {
-			t.Errorf("the dependant saw %+v; want not collected and no hold", cr)
-		}
+	// Changed in B.1: checks with no decide-now branch are not run offline (design §6.4.4),
+	// so neither body runs, the hold is never set and no I/O a pack check would do happens.
+	if len(seen) != 0 || len(got) != 0 {
+		t.Errorf("the hold ran %v, the dependant read %+v; want neither body run", seen, got)
 	}
 }
 

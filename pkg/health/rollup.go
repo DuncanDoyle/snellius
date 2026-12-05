@@ -190,9 +190,19 @@ func Evaluate(in Input, checks []Check, rt Runtime) Report {
 	held := memoize // every run is its check's memo findings, read-only and kept by the memo
 	n := 0
 	for i, c := range checks {
-		fs, cr, wake, out := evaluateOne(in, c, inputs[i], rt, memoize, outputs, outPrints)
-		if in.Offline != nil { // before dependent checks read the output and before roll-up (design §7.1)
-			fs, cr = offlineRewrite(c, in, fs, cr, r.Offline)
+		var fs []Finding
+		var cr CheckResult
+		var wake time.Time
+		var out uint64
+		skip := false
+		if in.Offline != nil { // offline, a check with no decide-now branch does not run (design §6.4.4)
+			cr, skip = offlineDisabled(c, in, r.Offline)
+		}
+		if !skip {
+			fs, cr, wake, out = evaluateOne(in, c, inputs[i], rt, memoize, outputs, outPrints)
+			if in.Offline != nil { // before dependent checks read the output and before roll-up (design §7.1)
+				fs, cr = offlineRewrite(c, in, fs, cr, r.Offline)
+			}
 		}
 		if held {
 			m := rt.States.memos[c.Name()]
