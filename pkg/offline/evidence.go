@@ -55,15 +55,21 @@ func rawDomain(u *unstructured.Unstructured) Domain {
 	if u == nil {
 		return Domain{}
 	}
-	kind, _ := u.Object["kind"].(string)
-	av, _ := u.Object["apiVersion"].(string)
 	meta, _ := u.Object["metadata"].(map[string]any)
 	ns, _ := meta["namespace"].(string)
-	d := Domain{Namespace: ns}
-	if gv, err := schema.ParseGroupVersion(av); err == nil && kind != "" {
-		d.Kind = objects.GroupKind{Group: gv.Group, Kind: kind}
+	return Domain{Kind: rawGroupKind(u.Object["apiVersion"], u.Object["kind"]), Namespace: ns}
+}
+
+// rawGroupKind is the group and kind of raw apiVersion and kind values. Either one missing,
+// empty, not a string or unparseable is any kind: never the core group (design §6.4.1).
+func rawGroupKind(apiVersion, kind any) objects.GroupKind {
+	av, _ := apiVersion.(string)
+	k, _ := kind.(string)
+	gv, err := schema.ParseGroupVersion(av)
+	if av == "" || k == "" || err != nil || gv.Version == "" {
+		return objects.GroupKind{}
 	}
-	return d
+	return objects.GroupKind{Group: gv.Group, Kind: k}
 }
 
 // objectDomain is a usable object's own kind and namespace.

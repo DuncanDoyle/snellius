@@ -127,6 +127,16 @@ func TestRejectionBlocksOnlyItsDomain(t *testing.T) {
 	wantClasses(t, "rejection claiming B's UID", got, map[string][]DiffClass{"a": undecided, "b": undecided})
 }
 
+// Codex B.1 #2: an observation with kind Deployment but no apiVersion, name or UID in N is
+// any kind there, never core/Deployment, so it blocks the ready controller read in N.
+func TestUnreadableGroupIsAnyKind(t *testing.T) {
+	in := installsIn("a")
+	bare := &unstructured.Unstructured{Object: map[string]any{"kind": "Deployment", "metadata": map[string]any{"namespace": "a"}}}
+	in.Observations = []Observation{{Object: toU(t, ctrlIn("a")), Source: "get a"}, {Object: bare, Source: "get bare"}}
+	got, _ := classesIn(t, in, "a")
+	wantClasses(t, "kind without apiVersion", got, map[string][]DiffClass{"a": undecided})
+}
+
 // A Deployment conflict in another namespace leaves the install decided (design §6.4.3).
 func TestConflictElsewhereStaysLocal(t *testing.T) {
 	in := installsIn("a")
