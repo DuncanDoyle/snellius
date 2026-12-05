@@ -125,13 +125,8 @@ func TestEvidenceModelBundleCases(t *testing.T) {
 			item["excluded"] = []any{map[string]any{"kind": "other", "reason": "keep", "count": 3}}
 		}), offline.UndecidedOffline},
 		{"a text record at an unconsumed path", withMember(t, clean, "diagnostics/report.txt", "text", []byte("all good\n")), offline.ClearedOffline},
-		{"a failed proxy inventory under -n", rebuild(t, clean, nil, func(item map[string]any) {
-			item["scope"].(map[string]any)["namespace"] = "kgateway-system"
-		}, appendRecord(map[string]any{"path": "proxies/kgateway-system", "status": "failed", "reason": "500", "source": map[string]any{"operation": "list"}})), offline.ClearedOffline},
 		{"a failed discovery LIST", rebuild(t, resourcesGone(t, without(t, clean, "cluster/served.json")), nil,
 			appendRecord(map[string]any{"path": "cluster/served.json", "status": "failed", "reason": "500", "source": map[string]any{"operation": "list"}})), offline.ClearedOffline},
-		{"a failed CRD metadata LIST", rebuild(t, without(t, clean, "cluster/crds.json"), nil,
-			appendRecord(map[string]any{"path": "cluster/crds.json", "status": "failed", "reason": "500", "source": map[string]any{"operation": "list"}})), offline.ClearedOffline},
 		// A workload-only qualifying read beside an unrelated cut.
 		{"replicas omitted, nil scope, failed install GET", rebuild(t, without(t, clean, installCopy), nil, func(item map[string]any) {
 			item["replicasOmitted"] = 1
@@ -243,6 +238,12 @@ func TestEvidenceModelControls(t *testing.T) {
 		{"failed install GET beside a complete workload list", failedGet("failed"), offline.ClearedOffline},
 		{"untyped failed GET before a committed retry", rebuild(t, clean, nil, insertBefore(installCopy, map[string]any{"path": installCopy, "status": "failed", "reason": "timeout"})), offline.ClearedOffline},
 		{"logs collector late at seal", rebuild(t, clean, nil, collector("logs", func(m map[string]any) { m["late"] = 2 })), offline.ClearedOffline},
+		// Untyped LIST failures outside the Deployments read domain (design §6.4.1 table).
+		{"a failed proxy inventory under -n", rebuild(t, clean, nil, func(item map[string]any) {
+			item["scope"].(map[string]any)["namespace"] = "kgateway-system"
+		}, appendRecord(map[string]any{"path": "proxies/kgateway-system", "status": "failed", "reason": "500", "source": map[string]any{"operation": "list"}})), offline.ClearedOffline},
+		{"a failed CRD metadata LIST", rebuild(t, without(t, clean, "cluster/crds.json"), nil,
+			appendRecord(map[string]any{"path": "cluster/crds.json", "status": "failed", "reason": "500", "source": map[string]any{"operation": "list"}})), offline.ClearedOffline},
 		{"ok .yml member with no content type", withMember(t, clean, "install/kgateway-system/kgateway.yml", "", yml), offline.UndecidedOffline},
 		{"ok .yml member of content type object", withMember(t, clean, "install/kgateway-system/kgateway.yml", "object", yml), offline.UndecidedOffline},
 		{"an unknown collector", rebuild(t, clean, nil, func(item map[string]any) {
@@ -252,5 +253,31 @@ func TestEvidenceModelControls(t *testing.T) {
 		if got, r := outcomes(t, c.archive); !slices.Equal(got, two(c.want)) {
 			t.Errorf("%s: recorded 005 and 021 %v; want %s (coverage %+v)", c.name, got, c.want, r.Coverage)
 		}
+	}
+}
+
+// Refusal counts at the offline.Run boundary (Codex B.1 #7): one coverage note per lost
+// response, and an untyped LIST error beside a refusal gives one of each.
+func TestRefusalCountsInCoverage(t *testing.T) {
+	clean := fixture(t, "writer/clean.tar.gz")
+	refusal := map[string]any{"path": workloadCopy, "status": "dropped", "reason": "member limit", "contentType": "object"}
+	listErr := map[string]any{"path": workloadCopy, "status": "failed", "reason": "500", "source": map[string]any{"operation": "list"}}
+	count := func(r *offline.Result, prefix string) int {
+		n := 0
+		for _, c := range r.Coverage {
+			if c.Input == workloadCopy && strings.HasPrefix(c.Reason, prefix) {
+				n++
+			}
+		}
+		return n
+	}
+	base := without(t, clean, workloadCopy)
+	_, r := outcomes(t, rebuild(t, base, nil, appendRecord(listErr), appendRecord(refusal)))
+	if l, f := count(r, "Deployments list"), count(r, "dropped"); l != 1 || f != 1 {
+		t.Errorf("LIST error and refusal: %d LIST, %d refusal notes; want one each", l, f)
+	}
+	_, r = outcomes(t, rebuild(t, base, nil, appendRecord(refusal), appendRecord(refusal)))
+	if f := count(r, "dropped"); f != 2 {
+		t.Errorf("two refusals: %d refusal notes; want 2", f)
 	}
 }

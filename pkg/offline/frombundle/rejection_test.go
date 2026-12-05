@@ -7,6 +7,16 @@ import (
 	"github.com/DuncanDoyle/snellius/pkg/offline"
 )
 
+// fileName matches the writer's names: unchanged when short, shortened with a hash when long.
+func TestFileNameMatchesWriter(t *testing.T) {
+	if got := fileName("kgateway", ".yaml"); got != "kgateway.yaml" {
+		t.Errorf("short name: %q", got)
+	}
+	if got, want := fileName(longName, ".yaml"), shortened(longName); got != want {
+		t.Errorf("long name: %q; want %q", got, want)
+	}
+}
+
 // One rejection per lost response: an untyped LIST error and a typed refusal at one path
 // give exactly two, and two refused members at one path give two (design §6.4.1).
 func TestOneRejectionPerLostResponse(t *testing.T) {

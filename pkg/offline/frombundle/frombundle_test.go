@@ -119,6 +119,7 @@ func transform(t *testing.T, archive []byte, member func(rel string, data []byte
 		}
 		if to != rel || !bytes.Equal(after, data) {
 			h.Name, data = root+"/"+to, after
+			h.Format = tar.FormatUnknown // a long name needs PAX, as the writer's would
 			sizes[to] = len(data)
 		}
 		ms = append(ms, entry{h, data})

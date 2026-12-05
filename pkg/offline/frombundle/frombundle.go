@@ -4,6 +4,8 @@ package frombundle
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -84,12 +86,17 @@ func Input(b *kgwbundle.Bundle) (offline.Input, error) {
 		in.Excluded = append(in.Excluded, offline.Exclusion{Kind: groupKind(e.Kind), Reason: e.Reason, Count: e.Count})
 	}
 	manifestRejections(b, &in)
-	var scopes map[schema.GroupVersionKind]int
-	in.Discovery, scopes = discovery(b, &in)
-	r := &reader{b: b, in: &in, scopes: scopes, resLists: resourceLists(b, &in, scopes), unlisted: map[string]bool{}}
+	r := &reader{b: b, in: &in, unlisted: map[string]bool{}}
 	for _, p := range b.Unlisted() {
 		r.unlisted[p] = true
 	}
+	// Discovery and CRD metadata count only when their path is evidence (design §6.4.1).
+	served := r.classify(kgwbundle.ServedPath, r.place(kgwbundle.ServedPath)).evidence
+	crds := r.classify(kgwbundle.CRDsPath, r.place(kgwbundle.CRDsPath)).evidence
+	if served {
+		in.Discovery, r.scopes = discovery(b, &in)
+	}
+	r.resLists = resourceLists(b, &in, r.scopes)
 	seen := map[string]bool{}
 	for _, it := range m.Items {
 		if !seen[it.Path] {
@@ -99,13 +106,13 @@ func Input(b *kgwbundle.Bundle) (offline.Input, error) {
 	}
 	for _, p := range b.Unlisted() {
 		if !seen[p] { // a member with no record at all: the manifest never named it
-			in.Rejections = append(in.Rejections, r.rejection(p, r.place(p), unlisted))
+			in.Rejections = append(in.Rejections, r.info(p, r.place(p)).rejection(unlisted))
 		}
 	}
 	expectedReads(b, &in)
 	namespaceLists(&in, m.Scope)
 	in.Lists = append(in.Lists, proxyList(b))
-	if n, ok := crdNote(b); ok {
+	if n, ok := crdNote(b, crds); ok {
 		in.Notes = append(in.Notes, n)
 	}
 	return in, nil
@@ -122,51 +129,78 @@ type reader struct {
 	unlisted map[string]bool
 }
 
-// path reads every record of p and its member once and gives p one class: evidence,
-// no response, or a rejection. The per-record rules run first, independent of the class.
+// class is what one path's records and member give (design §6.4.1).
+type class struct {
+	// rejections are the per-record rejections, then the path's own, if any.
+	rejections []offline.Rejection
+	// why is the path's own rejection reason; "" when it has none.
+	why string
+	// objs are the member's objects when the path is evidence.
+	objs     []*unstructured.Unstructured
+	evidence bool
+	// noResponse marks a path whose records are all untyped request errors, with no member.
+	noResponse bool
+}
+
+// classify reads every record of p and its member once and gives p one class: evidence,
+// no response, or a rejection. The per-record rules run first, independent of the class:
+// one rejection per typed record that committed no member, one per failed Deployments LIST.
+func (r *reader) classify(p string, pl place) class {
+	info := r.info(p, pl)
+	var c class
+	oks, covered := 0, true // covered: every ok record without a member has its own rejection
+	for _, rec := range info.records {
+		switch {
+		case rec.Committed:
+			oks++
+		case rec.ContentType != "": // the writer held a response and lost it
+			if rec.Status == kgwbundle.ItemOK {
+				oks++
+			}
+			c.rejections = append(c.rejections, info.rejection(string(rec.Status)+": "+cmpReason(rec.Reason, "no committed member of its size")))
+		case rec.Status == kgwbundle.ItemOK:
+			oks, covered = oks+1, false
+		case deploymentsList(p, rec): // a failed LIST may have lost later pages
+			rej := info.rejection("Deployments list " + string(rec.Status) + ": " + rec.Reason)
+			rej.Domains, rej.NoObject = []offline.Domain{{Kind: deploymentKind, Namespace: listNamespace(p, rec)}}, false
+			c.rejections = append(c.rejections, rej)
+		}
+	}
+	clean := len(c.rejections) == 0
+	_, ev := kgwbundle.ItemEvidence(r.b, p)
+	_, _, committed := r.b.Committed(p)
+	switch {
+	case oks > 1 && !covered:
+		c.why = "several ok records"
+	case committed && ev != "":
+		c.why = string(ev)
+	case !committed && oks > 0 && !covered:
+		c.why = string(ev)
+	case r.unlisted[p] && (oks == 0 || !covered):
+		c.why = unlisted
+	case committed && pl.read == nil:
+		c.why = "no reader for this member"
+	case committed:
+		c.objs, c.why = pl.read()
+	}
+	if c.why != "" {
+		c.rejections = append(c.rejections, info.rejection(c.why))
+	}
+	c.evidence = c.why == "" && committed && oks == 1 && clean
+	c.noResponse = oks == 0 && clean && c.why == ""
+	if !c.evidence {
+		c.objs = nil
+	}
+	return c
+}
+
+// path classifies p and adds its rejections, list, notes and observations.
 func (r *reader) path(p string) {
 	rs := r.b.Records(p)
 	pl := r.place(p)
-	clean, oks := true, 0
-	for _, rec := range rs {
-		switch {
-		case rec.Status == kgwbundle.ItemOK:
-			oks++
-		case rec.ContentType != "": // the writer held a response and lost it
-			clean = false
-			r.in.Rejections = append(r.in.Rejections, r.rejection(p, pl, string(rec.Status)+": "+rec.Reason))
-		case deploymentsList(p, rec): // a failed LIST may have lost later pages
-			clean = false
-			rej := offline.Rejection{Source: p, Reason: "Deployments list " + string(rec.Status) + ": " + rec.Reason,
-				Domains: []offline.Domain{{Kind: deploymentKind, Namespace: listNamespace(p, rec)}}}
-			if pl.member != "" {
-				rej.Lists = []string{pl.member}
-			}
-			r.in.Rejections = append(r.in.Rejections, rej)
-		}
-	}
-	var objs []*unstructured.Unstructured
-	why := ""
-	_, ev := kgwbundle.ItemEvidence(r.b, p)
-	switch {
-	case oks > 1:
-		why = "several ok records"
-	case oks == 1 && ev != "":
-		why = string(ev)
-	case r.unlisted[p]:
-		why = unlisted
-	case oks == 1 && pl.read == nil:
-		why = "no reader for this member"
-	case oks == 1:
-		objs, why = pl.read()
-	}
-	if why != "" {
-		r.in.Rejections = append(r.in.Rejections, r.rejection(p, pl, why))
-	}
-	evidence := why == "" && oks == 1 && clean
-	if !evidence {
-		objs = nil
-	}
+	c := r.classify(p, pl)
+	r.in.Rejections = append(r.in.Rejections, c.rejections...)
+	why, evidence, objs := c.why, c.evidence, c.objs
 	if pl.list != nil {
 		l := *pl.list
 		if !evidence {
@@ -174,7 +208,7 @@ func (r *reader) path(p string) {
 		}
 		r.in.Lists = append(r.in.Lists, l)
 	}
-	if oks == 0 && clean && why == "" && pl.list == nil {
+	if c.noResponse && pl.list == nil {
 		for _, rec := range rs { // no response and no list: the record says what failed
 			r.in.Notes = append(r.in.Notes, offline.CoverageNote{Input: p, Reason: string(rec.Status) + ": " + rec.Reason})
 		}
@@ -204,29 +238,36 @@ func (r *reader) place(p string) place {
 		return r.workloadPlace(p, parts[1], parts[2])
 	case parts[0] == "workloads" && len(parts) == 2:
 		gk, ok := workloadKinds[parts[1]]
-		if parts[1] == "events.yaml" {
+		switch parts[1] {
+		case "events.yaml":
 			gk, ok = eventKind, true
+		case "namespace.yaml": // the cluster-wide Namespace read
+			gk, ok = namespaceKind, true
 		}
-		pl := place{domains: []offline.Domain{{Kind: gk}}, known: true}
-		if ok { // the cluster-wide record, which the writer keeps only on failure
-			pl.list, pl.member = &offline.List{ID: p, Kind: gk, State: offline.NotCollected, Reason: "cluster-wide read"}, p
+		if !ok {
+			return place{} // an unknown file: anywhere
 		}
-		return pl
+		// The cluster-wide record, which the writer keeps only on failure.
+		l := &offline.List{ID: p, Kind: gk, State: offline.NotCollected, Reason: "cluster-wide read"}
+		return place{list: l, member: p, domains: []offline.Domain{{Kind: gk, Cluster: gk == namespaceKind}}, known: true}
 	case parts[0] == "install" && len(parts) == 3 && path.Ext(parts[2]) == ".yaml":
 		cluster := parts[1] == "_cluster"
 		gk := installKinds[cluster]
 		return place{read: func() ([]*unstructured.Unstructured, string) {
-			return one(objectAt(r.b, p, gk, parts[1], strings.TrimSuffix(parts[2], ".yaml")))
+			return one(objectAt(r.b, p, gk, parts[1], fileIs(parts[2])))
 		}, domains: []offline.Domain{pathDomain(gk, parts[1])}, known: true}
 	case parts[0] == "resources":
 		pl := place{member: r.resLists[p]}
-		if len(parts) != 5 || path.Ext(parts[4]) != ".yaml" || pl.member == "" {
+		if len(parts) != 5 || path.Ext(parts[4]) != ".yaml" {
 			return pl // a wrongly nested member stays unconsumed
 		}
 		gk := groupKind(parts[1] + "/" + parts[2])
 		pl.domains, pl.known = []offline.Domain{pathDomain(gk, parts[3])}, true
+		if pl.member == "" {
+			return pl // a member with no record: its place still names its kind and namespace
+		}
 		pl.read = func() ([]*unstructured.Unstructured, string) {
-			u, why := objectAt(r.b, p, gk, parts[3], strings.TrimSuffix(parts[4], ".yaml"))
+			u, why := objectAt(r.b, p, gk, parts[3], fileIs(parts[4]))
 			if why == "" {
 				why = servedAt(r.in.Discovery, r.scopes, u, parts[3] == "_cluster")
 			}
@@ -262,7 +303,7 @@ func (r *reader) workloadPlace(p, ns, file string) place {
 		return place{list: &offline.List{ID: p, Kind: namespaceKind, Namespace: ns, State: offline.Complete}, member: p,
 			read: func() ([]*unstructured.Unstructured, string) {
 				// One Namespace object, as the install reader requires; a List is rejected.
-				return one(objectAt(r.b, p, namespaceKind, "_cluster", ns))
+				return one(objectAt(r.b, p, namespaceKind, "_cluster", func(name string) bool { return name == ns }))
 			}, domains: []offline.Domain{{Kind: namespaceKind, Cluster: true}}, known: true}
 	case "events.yaml":
 		// The writer drops Events older than Since, so even an empty list proves no absence.
@@ -272,7 +313,7 @@ func (r *reader) workloadPlace(p, ns, file string) place {
 	}
 	gk, ok := workloadKinds[file]
 	if !ok {
-		return place{domains: []offline.Domain{{Namespace: ns}}, known: true}
+		return place{} // an unknown file: anywhere (design §6.4.1 place table)
 	}
 	l := &offline.List{ID: p, Kind: gk, Namespace: ns, State: offline.Complete}
 	switch s := r.b.Manifest().Scope; {
@@ -311,27 +352,43 @@ func pathDomain(gk objects.GroupKind, dir string) offline.Domain {
 	return offline.Domain{Kind: gk, Namespace: dir}
 }
 
-// rejection is the rejection of path p at place pl: its domains from the place and the
-// content of its committed bytes, its list, and the UIDs those bytes claim (design §6.4.1).
-func (r *reader) rejection(p string, pl place, why string) offline.Rejection {
-	rej := offline.Rejection{Source: p, Reason: why}
-	if pl.member != "" {
-		rej.Lists = []string{pl.member}
-	}
-	if noObject(r.b.Records(p)) {
-		rej.NoObject = true
-		return rej
+// pathInfo is what every rejection of one path shares, computed once: its records, its
+// list, whether it holds no object, and the domains and UIDs of its place and committed bytes.
+type pathInfo struct {
+	source   string
+	records  []kgwbundle.Record
+	list     string
+	noObject bool
+	domains  []offline.Domain
+	uids     []types.UID
+}
+
+// info computes p's pathInfo at place pl (design §6.4.1).
+func (r *reader) info(p string, pl place) pathInfo {
+	info := pathInfo{source: p, records: r.b.Records(p), list: pl.member}
+	if info.noObject = noObject(info.records); info.noObject {
+		return info
 	}
 	raw, parsed := committedRaw(r.b, p)
 	if pl.known {
 		cluster := !slices.ContainsFunc(pl.domains, func(d offline.Domain) bool { return !d.Cluster })
-		rej.Domains = slices.Clone(pl.domains)
+		info.domains = slices.Clone(pl.domains)
 		if parsed {
-			rej.Domains = append(rej.Domains, contentDomains(raw, cluster)...)
+			info.domains = append(info.domains, contentDomains(raw, cluster)...)
 		}
 	}
 	if parsed {
-		rej.UIDs = rawUIDs(raw)
+		info.uids = rawUIDs(raw)
+	}
+	return info
+}
+
+// rejection is one rejection of the path, with the shared domains, list and UIDs.
+func (info pathInfo) rejection(why string) offline.Rejection {
+	rej := offline.Rejection{Source: info.source, Reason: why, NoObject: info.noObject,
+		Domains: slices.Clone(info.domains), UIDs: slices.Clone(info.uids)}
+	if info.list != "" {
+		rej.Lists = []string{info.list}
 	}
 	return rej
 }
@@ -368,17 +425,27 @@ func rawObjects(raw any) []map[string]any {
 func contentDomains(raw any, cluster bool) []offline.Domain {
 	var out []offline.Domain
 	for _, o := range rawObjects(raw) {
-		kind, _ := o["kind"].(string)
-		av, _ := o["apiVersion"].(string)
 		meta, _ := o["metadata"].(map[string]any)
-		ns, _ := meta["namespace"].(string)
-		d := offline.Domain{Namespace: ns, Cluster: ns == "" && cluster}
-		if gv, err := schema.ParseGroupVersion(av); err == nil && kind != "" {
-			d.Kind = objects.GroupKind{Group: gv.Group, Kind: kind}
-		}
+		rawNS, present := meta["namespace"]
+		ns, _ := rawNS.(string)
+		// An absent namespace on a cluster-scoped place is cluster; an unreadable one is any.
+		d := offline.Domain{Namespace: ns, Cluster: !present && cluster}
+		d.Kind = rawGroupKind(o["apiVersion"], o["kind"])
 		out = append(out, d)
 	}
 	return out
+}
+
+// rawGroupKind is the group and kind of raw apiVersion and kind values. Either one missing,
+// empty, not a string or unparseable is any kind: never the core group (design §6.4.1).
+func rawGroupKind(apiVersion, kind any) objects.GroupKind {
+	av, _ := apiVersion.(string)
+	k, _ := kind.(string)
+	gv, err := schema.ParseGroupVersion(av)
+	if av == "" || k == "" || err != nil || gv.Version == "" {
+		return objects.GroupKind{}
+	}
+	return objects.GroupKind{Group: gv.Group, Kind: k}
 }
 
 // rawUIDs are the string metadata.uid values of raw's top-level object and every item (design §5.4).
@@ -436,10 +503,10 @@ func listNamespace(p string, rec kgwbundle.Record) string {
 		return ""
 	case parts[0] == "resources" && len(parts) >= 4 && parts[3] != "_cluster":
 		return parts[3]
-	case parts[0] == "resources":
+	case parts[0] == "resources" && len(parts) >= 4:
 		return ""
 	}
-	return rec.Source.Namespace
+	return rec.Source.Namespace // a path with no namespace: the record's own, if any
 }
 
 // recordReason is the reason of the first record that is not ok, "" for none.
@@ -558,7 +625,7 @@ func expectedReads(b *kgwbundle.Bundle, in *offline.Input) {
 	}
 	if expects("install") {
 		for _, i := range s.Installs {
-			want = append(want, "install/"+i.Namespace+"/"+i.Deployment+".yaml")
+			want = append(want, "install/"+i.Namespace+"/"+fileName(i.Deployment, ".yaml"))
 		}
 	}
 	var done []string
@@ -569,16 +636,13 @@ func expectedReads(b *kgwbundle.Bundle, in *offline.Input) {
 		done = append(done, p)
 		parts := strings.Split(p, "/")
 		rej := offline.Rejection{Source: p, Reason: noOutcome}
-		if parts[0] == "install" {
-			rej.Domains = []offline.Domain{{Kind: deploymentKind, Namespace: parts[1]}}
-			in.Rejections = append(in.Rejections, rej)
-			continue
-		}
 		l := offline.List{ID: p, Kind: workloadKinds[parts[2]], Namespace: parts[1], State: offline.NotCollected, Reason: noOutcome}
-		switch parts[2] {
-		case "events.yaml":
+		switch {
+		case parts[0] == "install": // the expected GET, as a list that is not complete (design §6.4.2)
+			l.Kind = deploymentKind
+		case parts[2] == "events.yaml":
 			l.Kind = eventKind
-		case "namespace.yaml":
+		case parts[2] == "namespace.yaml":
 			l.Kind = namespaceKind
 		}
 		rej.Domains, rej.Lists = []offline.Domain{{Kind: l.Kind, Namespace: l.Namespace, Cluster: l.Kind == namespaceKind}}, []string{p}
@@ -846,15 +910,16 @@ func proxyList(b *kgwbundle.Bundle) offline.List {
 	return l
 }
 
-// crdNote states what design §5.3 finds for usable Gateway API CRD metadata. It is a
-// note, never a list; unusable metadata is its path's rejection or a format-0 note.
-func crdNote(b *kgwbundle.Bundle) (offline.CoverageNote, bool) {
+// crdNote states what design §5.3 finds for the Gateway API CRD metadata when its path
+// is evidence. It is a note, never a list. A rejected path, or one with no response, has
+// its own coverage; a path with no record at all is not usable.
+func crdNote(b *kgwbundle.Bundle, evidence bool) (offline.CoverageNote, bool) {
 	c, _, reason := kgwbundle.DecodeCRDs(b)
 	switch {
-	case reason != "" && len(b.Records(kgwbundle.CRDsPath)) > 0:
+	case !evidence && len(b.Records(kgwbundle.CRDsPath)) > 0:
 		return offline.CoverageNote{}, false
-	case reason != "":
-		return offline.CoverageNote{Input: kgwbundle.CRDsPath, Reason: "not usable: " + string(reason)}, true
+	case !evidence:
+		return offline.CoverageNote{Input: kgwbundle.CRDsPath, Reason: "not usable: " + cmpReason(string(reason), "no record")}, true
 	case slices.ContainsFunc(c.CRDs, func(d kgwbundle.CRD) bool { return len(d.ClippedAnnotations) > 0 }):
 		return offline.CoverageNote{Input: kgwbundle.CRDsPath, Reason: "a CRD annotation was clipped"}, true
 	}
@@ -865,9 +930,9 @@ func crdNote(b *kgwbundle.Bundle) (offline.CoverageNote, bool) {
 // Deployment in its namespace, the GatewayClass under _cluster.
 var installKinds = map[bool]objects.GroupKind{false: deploymentKind, true: {Group: "gateway.networking.k8s.io", Kind: "GatewayClass"}}
 
-// objectAt decodes the member at p as one object of kind gk whose namespace
-// directory dir ("_cluster" for none) and name match its path; the reason is why not.
-func objectAt(b *kgwbundle.Bundle, p string, gk objects.GroupKind, dir, name string) (*unstructured.Unstructured, string) {
+// objectAt decodes the member at p as one object of kind gk in namespace directory dir
+// ("_cluster" for none) whose name the path names (named); the reason is why not.
+func objectAt(b *kgwbundle.Bundle, p string, gk objects.GroupKind, dir string, named func(string) bool) (*unstructured.Unstructured, string) {
 	o, reason := decodeObject(b, p)
 	if reason != "" {
 		return nil, reason
@@ -876,18 +941,40 @@ func objectAt(b *kgwbundle.Bundle, p string, gk objects.GroupKind, dir, name str
 	if !ok {
 		return nil, "not one object"
 	}
-	if objects.RefOf(u) != refAt(gk, dir, name) {
+	if dir == "_cluster" {
+		dir = ""
+	}
+	if r := objects.RefOf(u); r.Group != gk.Group || r.Kind != gk.Kind || r.Namespace != dir || r.Name == "" || !named(r.Name) {
 		return nil, "object does not match its path"
 	}
 	return u, ""
 }
 
-// refAt is the ref a member path names: kind gk, namespace directory dir ("_cluster" for none) and name.
-func refAt(gk objects.GroupKind, dir, name string) objects.Ref {
-	if dir == "_cluster" {
-		dir = ""
+// fileIs matches an object name to file, the path component the writer gives it.
+func fileIs(file string) func(string) bool {
+	return func(name string) bool { return fileName(name, ".yaml") == file }
+}
+
+// maxComponent and hashDigits are the writer's path component limit and the length of
+// the hash suffix of a shortened name (kgwctl pkg/bundle File).
+const (
+	maxComponent = 255
+	hashDigits   = 12
+)
+
+// fileName is the path component the writer gives an object name: name plus ext, or, when
+// that passes 255 bytes, name cut and given "-" and the first 12 hex digits of its SHA-256.
+func fileName(name, ext string) string {
+	if f := name + ext; len(f) <= maxComponent {
+		return f
 	}
-	return objects.Ref{Group: gk.Group, Kind: gk.Kind, Namespace: dir, Name: name}
+	sum := sha256.Sum256([]byte(name))
+	suffix := "-" + hex.EncodeToString(sum[:])[:hashDigits]
+	n := maxComponent - len(ext) - len(suffix)
+	if n > len(name) {
+		n = len(name)
+	}
+	return strings.TrimRight(name[:n], ".-") + suffix + ext
 }
 
 // checkItems returns why a list's items fail the workload item checks, or "".
