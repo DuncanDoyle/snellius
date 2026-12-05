@@ -1,6 +1,6 @@
 # Bundle library (E16): Design
 
-**Status:** r8, approved by the owner 2026-12-04 (option A; §17 answered). r8 follows `reviews/design-codex-r7.md`, whose two remaining items were overlay edge cases: `v0.10.0` has no overlay support, and every observation is a read (§10). r7 took the r6 findings (record status before Events checks, §5.3). Earlier: Reviews so far: `reviews/design-codex.md` (r1, 13 findings), `reviews/design-codex-r2.md` (N1–N8), `reviews/design-codex-r3.md` (7 findings), `reviews/design-codex-r4.md` (5 findings, keeps the scope), `reviews/design-codex-r5.md`. r5 fixed the r4 findings. r6 simplifies after r5: status decisions need `generation > 0` (§7.2), Events lists pass the item checks before they are `Filtered` (§5.3), and a legacy match without a reason is undecided (§8.3), so there are four classes. r4 followed the parent's recommendation in D-157: ship the offline framework and decide only branches that need no ownership chain, no cross-read time join and no label-based proof. **The owner decides this scope (§17 question 1); it changes kgwctl 4c.4's acceptance.** Calls marked (our call) are open to change.
+**Status:** r8, approved by the owner 2026-12-04 (option A; §17 answered). Amended by D-160: §6.4, the evidence model, for sub-phase B.1. r8 follows `reviews/design-codex-r7.md`, whose two remaining items were overlay edge cases: `v0.10.0` has no overlay support, and every observation is a read (§10). r7 took the r6 findings (record status before Events checks, §5.3). Earlier: Reviews so far: `reviews/design-codex.md` (r1, 13 findings), `reviews/design-codex-r2.md` (N1–N8), `reviews/design-codex-r3.md` (7 findings), `reviews/design-codex-r4.md` (5 findings, keeps the scope), `reviews/design-codex-r5.md`. r5 fixed the r4 findings. r6 simplifies after r5: status decisions need `generation > 0` (§7.2), Events lists pass the item checks before they are `Filtered` (§5.3), and a legacy match without a reason is undecided (§8.3), so there are four classes. r4 followed the parent's recommendation in D-157: ship the offline framework and decide only branches that need no ownership chain, no cross-read time join and no label-based proof. **The owner decides this scope (§17 question 1); it changes kgwctl 4c.4's acceptance.** Calls marked (our call) are open to change.
 **Date:** 2026-12-04
 **Base:** `91e7d1c` (main after #77; the design adds no code)
 **Edge:** E16 (program file at kgateway-tooling `386d436`); asks from [snellius#74](https://github.com/DuncanDoyle/snellius/issues/74) and kgwctl Phase 4c design r5 §2 DD-1, §5.2, §7 (kgwctl D-037 … D-040)
@@ -93,6 +93,26 @@ type Input struct {
 	// may have rewritten (§5.6).
 	UnreliableMessages map[objects.Ref]bool
 	Notes              []CoverageNote
+	// Rejections are the reads and members the run cannot use (§6.4).
+	Rejections []Rejection
+}
+
+// Rejection is one read or member that holds, or may hold, an object the run
+// cannot use. Coverage, list completeness, UID claims and the controller
+// decisions read its fields; Reason is only for people (§6.4.1).
+type Rejection struct {
+	Source, Reason string
+	// Kind and Namespace bound the objects it may hold: a zero Kind is any
+	// kind; AnyNamespace is any namespace; Namespace "" alone is cluster-scoped.
+	Kind         objects.GroupKind
+	Namespace    string
+	AnyNamespace bool
+	// NoObject marks a member whose content type holds no object, such as a log.
+	NoObject bool
+	// List is the ID of the list it leaves not complete; "" for none.
+	List string
+	// UIDs are the string metadata.uid values read from its raw bytes.
+	UIDs []types.UID
 }
 
 // Observation is one usable object and its provenance.
@@ -136,13 +156,14 @@ func Compare(recorded []Recorded, r *Result) []Difference
 func Version() string
 ```
 
-`Discovery`, `InstallScope`, `Exclusion` and `CoverageNote` are plain data types; their fields follow §5 and §6.2. Controller metrics and a join tolerance are left out of this release; they return additively with the branches that need them (§7.3).
+`Discovery`, `InstallScope`, `Exclusion` and `CoverageNote` are plain data types; their fields follow §5 and §6.2. `Rejection` and `Input.Rejections` are in the contract because frombundle and plain callers must carry the same evidence (§6.4.6). Controller metrics and a join tolerance are left out of this release; they return additively with the branches that need them (§7.3).
 
 ### 4.2 `pkg/offline/frombundle`
 
 ```go
-// Input converts b under the coverage rules of design §5. It never refuses a
-// readable bundle: every gap becomes not complete, with its reason in Notes.
+// Input converts b under the coverage rules of design §5 and §6.4. It never
+// refuses a readable bundle: every gap becomes a list that is not complete,
+// a Rejection or a note.
 func Input(b *kgwbundle.Bundle) (offline.Input, error)
 ```
 
@@ -182,11 +203,11 @@ A manifest is whole when `ItemsOmitted`, `ReplicasOmitted`, `CollectorsOmitted`,
 | Proxy Pods | **Not evaluated in `v0.10.0` (D-158).** When a promotion needs it: `ProxyInventory.Valid()` with status `ok`, and `replicas` equals the proxy replicas listed, each with its records; only in the inventory's own domain |
 | CRDs | `DecodeCRDs` usable and no CRD has `ClippedAnnotations`; in `v0.10.0` a coverage note only, never a CRD list (D-158) |
 
-Record statuses: `denied` → `Denied`; `failed`, `timeout`, `dropped` → `Failed`; `skipped`, `disabled` and any evidence reason → `NotCollected`. Format 0: every input in `Missing()` is `NotCollected`. `Observed` stays zero: `capturedAt` is staging time, not a read window (review r3 #5).
+Record statuses: `denied` → `Denied`; `failed`, `timeout`, `dropped` → `Failed`; `skipped`, `disabled` and any evidence reason → `NotCollected`. A failure record at a cluster-wide or namespace-list path also sets that listing domain, and a requested read with no record is a rejection (§6.4.2). Format 0: every input in `Missing()` is `NotCollected`. `Observed` stays zero: `capturedAt` is staging time, not a read window (review r3 #5).
 
 ### 5.4 Provenance, duplicates and conflicts
 The writer reads some objects twice: controller Deployments in `install/` and `workloads/`, GatewayClasses in `install/` and `resources/`.
-- **Same object.** Two observations of one group, kind, namespace and name are one object when both carry a non-empty UID and `resourceVersion`, these are equal, and the normalized objects (§10) are exactly equal: the same canonical JSON encoding. Any other difference, labels, annotations, condition messages and managedFields included, makes the object conflicted, whichever copy assembly would keep. A Deployment copy that does not decode as a Deployment also makes it conflicted. An observation dropped as unusable (no kind or name, or no JSON round-trip) that carries a string `metadata.uid` conflicts every object claiming that UID. `frombundle` keeps this for members it cannot use: for any rejected workload list, Namespace or Events file, `install/` member or `resources/` member, it still emits the raw string UID of the top-level object and of every item as an observation without a kind or name. It reads them from the member's committed bytes under kgwbundle's YAML limits, whatever the evidence gate said, so a truncated or unverified member still blocks. The decision does not depend on that recovery: a rejected member is always also a gap observation, so §6.2 rule 4 ("Clean capture") blocks the controller branches. When either tuple is empty, as in the writer's Namespace files, which hold only name and labels, the observations are one object only if their content is equal (for Namespaces: name and labels). Two empty tuples are never equal by themselves (review r3 #4).
+- **Same object.** Two observations of one group, kind, namespace and name are one object when both carry a non-empty UID and `resourceVersion`, these are equal, and the normalized objects (§10) are exactly equal: the same canonical JSON encoding. Any other difference, labels, annotations, condition messages and managedFields included, makes the object conflicted, whichever copy assembly would keep. A Deployment copy that does not decode as a Deployment also makes it conflicted. Every UID of a rejection (§6.4.1) conflicts every object claiming that UID. For a member `frombundle` cannot use, the UIDs are the string `metadata.uid` of the top-level object and of every item, read from the member's committed bytes under kgwbundle's YAML limits, whatever the evidence gate said, so a truncated or unverified member still claims its UIDs. For an observation assembly cannot use, it is the raw UID. The controller decisions do not depend on that recovery: a rejection in the controller's evidence domain blocks them by itself (§6.4.3). When either tuple is empty, as in the writer's Namespace files, which hold only name and labels, the observations are one object only if their content is equal (for Namespaces: name and labels). Two empty tuples are never equal by themselves (review r3 #4).
 - **Conflict.** Otherwise the object is **conflicted**. Assembly keeps the copy from the list that is complete for its domain, else an independent read, else a list copy. So the snapshot, the detector, the captured copy and the freshness guards read the qualifying copy itself (§6.2); an install whose kept copy does not qualify is not identified. Every branch whose subject or prerequisite touches a conflicted object reads "could not check".
 - **Complete populations stay closed.** An observation that names no list, or another list, never enters a population another list declared complete. If a complete list lacks an object an independent read holds, the object is conflicted and that list no longer counts as complete.
 
@@ -211,7 +232,7 @@ The writer reads some objects twice: controller Deployments in `install/` and `w
 1. **Selected.** `Input.Installs` lists the install by namespace and Deployment name (`InstallScope{Namespace, Deployment, Chosen}`). `frombundle` fills it from the manifest's `Scope.Installs`, `chosen` either `flag` (`--install`) or `detected`. A plain-input caller fills it itself with what it selected. An install the engine detects but `Input.Installs` does not list reads "could not check" with a note. `InstallsOmitted` above 0 does not block the listed installs; it only means others may exist, so the result says so. Incomplete writer detection works the same way.
 2. **Observed and unconflicted.** At least one qualifying read of the Deployment exists: one in a `Complete` Deployments list of its namespace, or an independent read (`List == ""`), such as `install/<ns>/<name>.yaml` or a caller's own get. A Deployment seen only in an incomplete list is not identified, so 005 and controller 021 read "could not check" for it. All usable observations, including those from incomplete lists, still take part in conflict detection, and the object must not be conflicted (§5.4).
 3. **Matched.** The engine's pack detector detects an install whose Deployment has that UID.
-4. **Clean capture.** 005 and the controller 021 decide only when the whole input has no observable gap. For a bundle, that means: the manifest is whole per §5.2, except that `InstallsOmitted` alone is allowed (rule 1); no member is unlisted; every item the writer recorded as `ok`, in any directory, is usable and not rejected; and `served.json` is usable. For every input, it also means that no observation was dropped or unusable at normalization or the typed round-trip (§10), and that no object is conflicted (§5.4). Any gap makes every install's controller branches read could not check, with one coverage note naming the first gap. A record that is not `ok` (denied, failed) wrote no copy and is no gap. For a bundle the gate is an allowlist, so anything not known to be clean is a gap: each path has at most one `ok` record, committed and usable; a known reader consumed every written member, which for a path this release does not read means the content type the path expects; and every coverage note `frombundle` emits is on a short list of notes that hide no copy.
+4. **Clean evidence domain.** No conflict and no rejection touches the controller evidence domain of the Deployment (§6.4.3). Gaps outside that domain stay in coverage and do not block.
 
 The install ID in the result is the engine's, which is the same form kgwctl records (`<namespace>.<name>`).
 
@@ -220,10 +241,142 @@ The live rollout check reads the install's `process.Source` hook (`pkg/health/pr
 
 Why could not check, and not "ignore the hook": a pack supplies its own source when Deployments do not describe its processes, for example on another platform. Reading the Deployment anyway would decide from evidence the pack says is not authoritative. Failing closed keeps the hook's meaning and cannot clear a finding by accident. A test registers a pack with a custom source that returns no rollout and checks that 021 reads "could not check" and a recorded 021 stays undecided.
 
+### 6.4 Evidence model (D-160)
+One structured value, the **rejection**, is the source for coverage, list completeness, UID claims and the controller decisions. Every rule below reads its fields. No rule reads note text, and no observation without an object stands for a gap.
+
+#### 6.4.1 The rejection record
+A rejection is one read or member that holds, or may hold, an object the run cannot use. Its type is in §4.1.
+
+**Domain.** The fields `Kind`, `Namespace`, `AnyNamespace` and `NoObject` say where a copy it hides could be. They come from two sources:
+- **Place:** the member path (table below), or for an observation, the list it names.
+- **Content:** the objects read from the raw bytes: the top-level value unless its kind is `List`, and every entry of a top-level `items` array. Each gives its group and kind and its `metadata.namespace`.
+
+A field on which place and content disagree, or which either cannot read, is any. An absent namespace matches a cluster-scoped place and is any namespace otherwise. When the bytes do not parse, the place alone sets the domain.
+
+| Place | Kind · namespace |
+|---|---|
+| `workloads/<ns>/<file>`, a workload or Events file | the file's kind · `<ns>` |
+| `workloads/<ns>/namespace.yaml` | Namespace · cluster |
+| `workloads/<file>` (the cluster-wide record) | the file's kind · any |
+| `install/<ns>/<name>.yaml`; `install/_cluster/<name>.yaml` | Deployment · `<ns>`; GatewayClass · cluster |
+| `resources/<group>/<Kind>/<ns>/<name>.yaml` | that kind · `<ns>`, cluster under `_cluster` |
+| `cluster/served.json`, `cluster/crds.json`, and each opaque path (`cluster/version.json`, `check/check.json`, controller and proxy logs, metrics and admin files) whose record has the content type its path expects | `NoObject`: it hides no copy |
+| any other path; an opaque path with another content type; the manifest | any · any |
+| an observation | its raw kind and namespace, against the domain of the list it names |
+
+**Emitters.** A record that is not `ok` wrote no copy: it is a list state (§5.3), never a rejection.
+
+| Emitter | Rejection | `List` | `UIDs` |
+|---|---|---|---|
+| frombundle | a manifest field that can hide a copy (§6.4.3) | — | — |
+| frombundle | a requested read with no outcome (§6.4.2) | the expected list | — |
+| frombundle | a member with no committed `ok` record of its size (`Bundle.Unlisted`) | its list | — |
+| frombundle | a path with several `ok` records | its list | committed bytes |
+| frombundle | an `ok` record that fails `kgwbundle.ItemEvidence`: truncated, uncommitted, size mismatch, unverified source | its list | committed bytes |
+| frombundle | a member a reader rejects: no decode, not one object or not a `List`, path mismatch, item checks (§5.3), first read-back not a fixed point (§10), not served (§5.5) | its list | committed bytes |
+| frombundle | an `ok` member no reader consumed: an unknown path, or an opaque path with another content type | — | committed bytes |
+| assembly | an observation with no object, kind or name | the list it names | raw UID |
+| assembly | an observation that fails the JSON fixed point or the typed round-trip (§10) | its list | raw UID |
+| assembly | an observation outside its list's domain, or naming an unknown, empty or repeated list ID (§6.4.5) | that list | — |
+
+"Its list" is the list frombundle builds for that path, if any. UIDs come from the committed bytes under kgwbundle's YAML limits, whatever the evidence gate said (§5.4). A `NoObject` rejection carries no UIDs.
+
+**What derives from it.** Assembly takes `Input.Rejections`, adds its own, and then:
+1. **Coverage:** one note per rejection, `{Input: Source, Reason: Reason}`. frombundle writes `Input.Notes` only for what is not a rejection: inputs not evaluated, outside-bound namespaces, `InstallsOmitted`, discovery failures, the CRD metadata state, format-0 inputs, and manifest cuts that hide no copy.
+2. **Lists:** a rejection with `List` makes that list not complete, whatever its declared state.
+3. **Conflicts:** each UID conflicts every object that claims it (§5.4). A conflicted object makes its lists not complete, as before, and gets one coverage note.
+
+#### 6.4.2 Expected reads (frombundle)
+frombundle derives from the manifest's request which reads must have an outcome. An outcome is a record at the path: `ok` with its member, or any other status. A requested read with no record is a rejection whose `List` is the expected ID, and frombundle adds that list as `NotCollected`, reason "requested, no outcome". A collector whose entry has status `skipped` expects no reads. Any other status, or no entry, expects them.
+
+| Collector and request | Expected record |
+|---|---|
+| `workloads`, `WorkloadNamespaces` listed | `workloads/<ns>/<file>` for each listed namespace and each workload and Events file; `workloads/<ns>/namespace.yaml` for each listed namespace, the `-n` namespace and each install namespace |
+| `workloads`, `WorkloadNamespaces` nil | `workloads/<ns>/deployments.yaml` for each selected install namespace, unless `workloads/deployments.yaml` has a record (the cluster-wide list failed) |
+| `install` | `install/<ns>/<deployment>.yaml` for each `Scope.Installs` entry |
+| `resources` | none: `v0.2.1` records no list of requested kinds, and an empty kind writes no record (D-158) |
+
+A failure record also sets its listing domain (review finding 5). It is never `Complete`:
+- With `WorkloadNamespaces` nil, a record at `workloads/<file>` is the cluster-wide list (`Namespace: ""`) of that kind, in the state §5.3 maps from its status.
+- A record at `resources/<group>/<Kind>`, or under `-n` at `resources/<group>/<Kind>/<ns>`, is that domain's list in its mapped state, instead of `NotCollected` (D-158).
+
+#### 6.4.3 The controller evidence domain
+For a selected install whose controller Deployment `D` is in namespace `N` (§6.2), the evidence domain is:
+1. D's qualifying read (§6.2 rule 2);
+2. every Deployment object in N;
+3. the Deployment reads requested in N (§6.4.2);
+4. the manifest fields that could hide a copy of a Deployment in N.
+
+005 and the controller 021 decide for that install only when both hold:
+- no Deployment in N is conflicted: copies disagree, a UID is claimed twice or by a rejection, a complete list misses it, or it does not decode (§5.4);
+- no rejection touches the domain: one that is not `NoObject`, whose `Kind` is zero or `apps/Deployment`, and whose namespace is N or any.
+
+Otherwise `identify` does not identify D. Both branches read could not check (§7.2), and one coverage note names the install and the first blocking item by source. Other installs are not affected.
+
+Manifest fields:
+
+| Field | Blocks | Why |
+|---|---|---|
+| `ItemsOmitted > 0`, `Truncated` | yes, any · any | an omitted record may be a copy, or the outcome of a read in N |
+| `MemberLimit.Limit <= 0` (not recorded), `MemberLimit.Refused > 0` | yes, any · any | a refused member may be a copy |
+| `Finalization` not `complete` | yes, any · any | records may be missing |
+| `WorkloadNamespacesOmitted > 0` | Deployment · N, for each install namespace N that `WorkloadNamespaces` does not list | the expected reads of N are unknown |
+| `InstallsOmitted` | no | §6.2 rule 1 |
+| `ReplicasOmitted`, `CollectorsOmitted`, `OutsideBoundOmitted`, discovery `SelectorsOmitted` and `UnwatchedOmitted` | no | they hold no Deployment copy; a missing collector entry still expects its reads (§6.4.2) |
+| the manifest `Clipped` flag | not read | it only sums the counters above |
+
+These do not block and stay in `Result.Coverage`: a namespace outside the `-n` bound (never requested); a clipped CRD annotation; an unusable `served.json`; a cut or size-mismatched log; an unverified proxy file; a rejected Pods list; a rejected Deployments list of another namespace whose bytes name only that namespace; a denied Deployments list in N (no copy was written, so the `install/` read decides).
+
+Writer fixtures: `bounded-manifest` and `cut-manifest` (items omitted) and `v0.1.1` (no member limit) read could not check. Every other `writer/*` fixture decides, including `outside-bound`, `truncated-ok-log` and `identity-changed`.
+
+**The Q8 protections.**
+
+| Protection | In this model |
+|---|---|
+| The kept copy is the qualifying copy, chosen once after list invalidation (§5.4, §6.2 rule 2) | stays as is |
+| JSON fixed point, typed round-trip (§10), frombundle's first read-back check | stay; a failure is a rejection, not a UID stub observation |
+| UID claims of unusable copies: top-level and items, from committed bytes | move into `Rejection.UIDs` |
+| One `ok` record per path, committed and usable; every `ok` member consumed | stay, as frombundle emitters |
+| Content type for consumed opaque paths | stays; it decides between `NoObject` and any · any |
+| Path-implied kind and namespace; raw kind and namespace of dropped observations | become the rejection domain |
+| Namespace-wide Deployment evidence | becomes this domain rule |
+| Whole-manifest gate | narrowed to the fields above |
+| Denied or failed record wrote no copy; `InstallsOmitted` allowed | stay |
+| Whole-capture gate, its note allowlist, the unattributed-discovery gate | go away: notes never decide, and each member a discovery failure leaves unproven is its own rejection |
+
+#### 6.4.4 Checks with no enabled branch
+Offline, `health.Evaluate` does not call `Run` for a check without a decide-now branch: a matrix entry whose branches all could not check, or no entry, which includes every downstream and pack check. It builds the result directly: no findings, the could-not-check result with `Required: true` and the matrix reason, and each branch recorded as could not check. Dependent checks read that output, and roll-up counts it (§7.1). Memo, Store, Hold and wake time are not touched. A check with a decide-now branch runs, and the rewrite of §7.1 applies.
+
+#### 6.4.5 Plain input
+The same model applies to an `offline.Input` the caller builds. The caller states each read as a list or an independent observation. A read that failed with no response is a list in state `Failed` or `Denied`. A response it could not use is a `Rejection`, with its domain and UIDs.
+
+Assembly checks list membership before it uses completeness. An object belongs to list L when its group and kind are L's and L is cluster-wide (`Namespace: ""`) or the object is in L's namespace. A Namespace object belongs when its name is L's namespace (the projected Namespace files of §5.3). A member outside its list's domain is an assembly rejection, with place L and content the object. So L is not complete and none of its members qualify. The object stays an observation for conflict detection. An observation naming an unknown, empty or repeated list ID is the same. Because place and content disagree on the namespace, a Deployments list with a member from another namespace blocks every controller.
+
+#### 6.4.6 Public API
+The rejection must cross from frombundle to `offline.Run`, so `offline.Input` gains `Rejections []Rejection` and `pkg/offline` gains `Rejection` (§4.1). Exported, because:
+1. frombundle and plain callers must express the same evidence (R8; review finding 1).
+2. A hidden channel, such as an unexported field set through an internal package, fails open: a caller that rebuilds or merges an `Input` drops the rejections silently, and more could clear.
+3. Observations without an object, the only channel without a new field, are what made coverage, conflicts and the gate disagree (review findings 2 and 3).
+
+`Observation`, `List`, `CoverageNote` and the `frombundle.Input` signature do not change. An observation with a nil object is still accepted and becomes an assembly rejection. The change is additive and lands before `v0.10.0` is tagged.
+
+#### 6.4.7 Where each finding is handled
+
+| Finding or rule | Handled by |
+|---|---|
+| Review 1: a plain list with members from another namespace | §6.4.5 membership |
+| Review 2: a requested Deployment read whose record vanished | §6.4.2 expected reads |
+| Review 3: a blocked decision leaves its list complete; a `.yml` member's UID is not recovered | §6.4.1: one rejection sets `List` and `UIDs`; unconsumed members recover UIDs |
+| Review 4: the whole-capture gate is too broad | §6.4.3 |
+| Review 5: cluster-wide and `-n` list failures lose their domain | §6.4.2 failure records |
+| Review 7: checks with no enabled branch still run | §6.4.4 |
+| Q8 rules, rounds 1–10 | §6.4.3, the Q8 protections table |
+
 ## 7. Offline rules (D-153, D-157)
 
 ### 7.1 Fail closed per branch
 - Each registered check has a matrix entry per branch (§7.2). A test fails when a registered check, a branch or a code it raises has no entry.
+- A check with no decide-now branch does not run offline; its could-not-check result is built without `Run` (§6.4.4).
 - Inside `health.Evaluate`, after each check runs and **before its output is stored for dependent checks** (`RunContext.Output`, `pkg/health/rollup.go:189`) **and before roll-up**, the rewrite keeps only findings and OK results of decide-now branches whose prerequisites hold. Everything else becomes "could not check": no finding, not OK, `AvailNotCollected` or a matrix reason. This covers checks that return OK with no findings live, such as `backend status` on an empty Backend set (`backend.go:43`), `status progress` with no 003 warning (`freshness.go:143`), and a fresh 024 release state (`withheld.go:126`).
 - **Roll-up offline.** `RollUp` ignores not-available results live (`pkg/health/rollup.go:30`). Offline, any could-not-check result makes the install `unknown`, so no offline install is healthy.
 - A decide-now branch marks the exact subject it **assessed** (code, branch, subject, meaning key). Only that exact key can clear a recorded finding (§8.3).
@@ -348,7 +501,7 @@ The "cleared offline" acceptance case: a recorded 005 for an identified, unconfl
 `Version()` reads the build info: the main module's version when the binary is Snellius, else the `github.com/DuncanDoyle/snellius` dependency's version, else `version.Version`, else `unknown`.
 
 ## 10. Plain observations; no overlays in this release
-`offline.Input` takes observations and list outcomes directly. Every observation is a read. A live baseline does not come from `cache.ListOnce`, whose snapshot holds transformed facts. The caller lists raw objects, gives each list an ID and outcome, and declares its selected installs in `Input.Installs`. Before assembly, every observation is normalized through JSON as Kubernetes reads it back (integers as `int64`); every later step reads only that form. The read-back must encode to the same bytes, so a value that reads back as another value, such as `json.Number("1.0")` or `-0`, makes the observation unusable. `frombundle` runs the same check at its first read-back of a member, before an integer conversion can hide `-0`. An object of a kind assembly converts to a typed form (Deployment, Pod, Namespace, Service, EndpointSlice) must also survive raw → typed → raw: every value at a path the typed schema knows reads back unchanged, with null, empty and zero values counted as absent. A known value the typed form would change, such as `spec.replicas: 4294967297` or a non-canonical quantity, makes it unusable. Paths the schema does not know, such as a newer cluster's status fields, are ignored. An unusable observation's raw UID still conflicts its claimants. Observations decide as in §6.2. Test: plain lists with a declared install decide 005 and 021.
+`offline.Input` takes observations and list outcomes directly. Every observation is a read. A live baseline does not come from `cache.ListOnce`, whose snapshot holds transformed facts. The caller lists raw objects, gives each list an ID and outcome, and declares its selected installs in `Input.Installs`. Before assembly, every observation is normalized through JSON as Kubernetes reads it back (integers as `int64`); every later step reads only that form. The read-back must encode to the same bytes, so a value that reads back as another value, such as `json.Number("1.0")` or `-0`, makes the observation unusable. `frombundle` runs the same check at its first read-back of a member, before an integer conversion can hide `-0`. An object of a kind assembly converts to a typed form (Deployment, Pod, Namespace, Service, EndpointSlice) must also survive raw → typed → raw: every value at a path the typed schema knows reads back unchanged, with null, empty and zero values counted as absent. A known value the typed form would change, such as `spec.replicas: 4294967297` or a non-canonical quantity, makes it unusable. Paths the schema does not know, such as a newer cluster's status fields, are ignored. An unusable observation becomes an assembly rejection (§6.4.1): its raw UID conflicts its claimants, and its raw kind and namespace set its domain. Observations decide as in §6.2, and list membership is checked as in §6.4.5. Test: plain lists with a declared install decide 005 and 021.
 
 **Overlays are not supported in `v0.10.0`** (review r7). They come with kgwctl Phase 5 as an additive API change, with their own design note. That note must settle:
 1. **Status invalidation.** An overlay can change spec while it keeps the old status; which status-based decisions it invalidates.
@@ -428,6 +581,7 @@ Built cases: one omitted workload namespace; one missing proxy replica record; o
 | D-155 | No cross-read join in this release; the writer fields of §11 proposed | (our call; reviews r2, r3) |
 | D-156 | `walk` observes each informer's access once | (kgwctl request) |
 | D-157 | `v0.10.0` ships the framework and decides only 005 and the controller case of 021 | (recommended by the parent, owner to decide; changes kgwctl 4c.4 acceptance) |
+| D-160 | Structured rejections; the controller branches decide on the evidence domain of the selected Deployment; checks with no enabled branch do not run offline (§6.4) | (owner 2026-12-05; supersedes D-159 item 6) |
 
 ## 16. Risks
 
