@@ -2009,3 +2009,5 @@ Measured on the reference machine, 5 runs per world:
 **Alternatives:** keep the whole-capture gate and patch the three paths (rejected: the review shows the duplication is the cause); ship `v0.10.0` with no decisions (rejected by the reviewer and by kgwctl D-041, which needs the 005 "cleared offline" case).
 
 **Consequences:** `v0.10.0` waits for B.1 and its review. Valid captures with unrelated gaps decide again.
+
+**Amendment (owner, 2026-12-05):** the rejection crosses from frombundle to `offline.Run` as exported API: `offline.Rejection`, `offline.Domain` and `Input.Rejections` join the tagged contract (design §4.1, §6.4.6). Adapters that rebuild an `Input` must keep `Rejections`.
