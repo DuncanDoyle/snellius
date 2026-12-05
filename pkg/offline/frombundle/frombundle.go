@@ -86,7 +86,10 @@ func Input(b *kgwbundle.Bundle) (offline.Input, error) {
 	manifestRejections(b, &in)
 	var scopes map[schema.GroupVersionKind]int
 	in.Discovery, scopes = discovery(b, &in)
-	r := &reader{b: b, in: &in, scopes: scopes, resLists: resourceLists(b, &in, scopes)}
+	r := &reader{b: b, in: &in, scopes: scopes, resLists: resourceLists(b, &in, scopes), unlisted: map[string]bool{}}
+	for _, p := range b.Unlisted() {
+		r.unlisted[p] = true
+	}
 	seen := map[string]bool{}
 	for _, it := range m.Items {
 		if !seen[it.Path] {
@@ -115,6 +118,8 @@ type reader struct {
 	scopes map[schema.GroupVersionKind]int
 	// resLists are the list IDs of the resources/ paths.
 	resLists map[string]string
+	// unlisted are the members no record commits.
+	unlisted map[string]bool
 }
 
 // path reads every record of p and its member once and gives p one class: evidence,
@@ -148,7 +153,7 @@ func (r *reader) path(p string) {
 		why = "several ok records"
 	case oks == 1 && ev != "":
 		why = string(ev)
-	case slices.Contains(r.b.Unlisted(), p):
+	case r.unlisted[p]:
 		why = unlisted
 	case oks == 1 && pl.read == nil:
 		why = "no reader for this member"
@@ -713,11 +718,13 @@ func resourceLists(b *kgwbundle.Bundle, in *offline.Input, scopes map[schema.Gro
 	ids := map[string]string{}
 	members := map[string][]string{}
 	var order, levels []string
+	seen := map[string]bool{}
 	for _, it := range b.Manifest().Items {
 		parts := strings.Split(it.Path, "/")
-		if parts[0] != "resources" || len(parts) < 3 || slices.Contains(levels, it.Path) || slices.Contains(members[strings.Join(parts[:3], "/")], it.Path) {
+		if parts[0] != "resources" || len(parts) < 3 || seen[it.Path] {
 			continue
 		}
+		seen[it.Path] = true
 		dir := strings.Join(parts[:3], "/")
 		if _, ok := members[dir]; !ok {
 			order = append(order, dir)
