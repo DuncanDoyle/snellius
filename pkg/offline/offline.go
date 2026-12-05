@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/DuncanDoyle/snellius/pkg/cache"
 	"github.com/DuncanDoyle/snellius/pkg/engine"
@@ -47,6 +48,33 @@ type Input struct {
 	UnreliableMessages map[objects.Ref]bool
 	// Notes are the inputs the capture could not cover, with why.
 	Notes []CoverageNote
+	// Rejections are the reads and members the run cannot use. An adapter that
+	// rebuilds or merges an Input must keep them: dropping one can clear more.
+	Rejections []Rejection
+}
+
+// Rejection is one read or member that holds, or may hold, an object the run
+// cannot use. Coverage, list completeness, UID claims and the controller
+// decisions read its fields; Reason is only for people.
+type Rejection struct {
+	Source, Reason string
+	// Domains are where an object it may hold could be; none means anywhere.
+	Domains []Domain
+	// NoObject marks a member whose content type holds no object, such as a
+	// log: it hides no copy, and Domains are not read.
+	NoObject bool
+	// Lists are the IDs of the lists it leaves not complete.
+	Lists []string
+	// UIDs are the string metadata.uid values read from its raw bytes.
+	UIDs []types.UID
+}
+
+// Domain is one place an object could be. A zero Kind is any kind; Cluster
+// is cluster-scoped; an empty Namespace without Cluster is any namespace.
+type Domain struct {
+	Kind      objects.GroupKind
+	Namespace string
+	Cluster   bool
 }
 
 // Observation is one usable object and its provenance.
@@ -165,7 +193,7 @@ func Run(ctx context.Context, in Input, o Options) (*Result, error) {
 
 // config is the engine configuration of one offline run over in and its assembly.
 func config(in Input, o Options) (engine.Config, *assembly, error) {
-	in = normalize(in) // every later step reads only the normalized observations
+	in = screen(in) // every later step reads only the normalized observations and the rejections
 	reg := o.Registry
 	if reg == nil {
 		reg = extension.New()

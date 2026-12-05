@@ -99,7 +99,7 @@ func result(in Input, m *engine.Model, asm *assembly) *Result {
 			}
 			r.Coverage = append(r.Coverage, CoverageNote{Input: l.ID, Reason: why})
 		case st == nil || !st.complete:
-			r.Coverage = append(r.Coverage, CoverageNote{Input: l.ID, Reason: "not complete: a member conflicts or does not decode"})
+			r.Coverage = append(r.Coverage, CoverageNote{Input: l.ID, Reason: "not complete: a rejection touches it, or a member conflicts or does not decode"})
 		}
 	}
 	for _, im := range m.Installs {
