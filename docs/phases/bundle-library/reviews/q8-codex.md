@@ -69,7 +69,7 @@ The original P1s have direct regression cases for the parseable `items: null` cu
 
 1. **Copy integrity.** Agree that scope-only list gaps and missing `servedAt` proof alone should leave an intact copy outside the namespace gate. Copy integrity must include typed Deployment decoding.
 2. **Move the reads.** Agree. Moving usable copies preserves install detection and conflict checks while removing their ability to qualify.
-3. **Apply the rule namespace-wide.** Agree. The P1 shows why the gate must catch an unusable copy of a different Deployment in the same namespace. [Round-5 rulings](https://github.com/DuncanDoyle/snellius/blob/44b079cce57b50fb1249ecd17d68a0b9e701b348/.agents-tmp/q8-report.md#L253)
+3. **Apply the rule namespace-wide.** Agree. The P1 shows why the gate must catch an unusable copy of a different Deployment in the same namespace. Round-5 rulings (author's local notes, not in the repo)
 
 I ran the requested diff and `git diff --check`. The counterexample was traced through source. The `-count=1` results are the author’s. No files were edited.
 ## Re-review 4
