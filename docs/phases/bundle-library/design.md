@@ -202,7 +202,7 @@ A manifest is whole when `ItemsOmitted`, `ReplicasOmitted`, `CollectorsOmitted`,
 
 | Input | Complete in a namespace when |
 |---|---|
-| Workload lists (Pods, Deployments, Services, EndpointSlices) | all hold (D-160): (1) the path's class is evidence (§6.4.1) and the member decodes as a `List`; every item has the expected kind, that namespace, a name and a UID; no two items share a name or a UID; (2) the domain was requested: the namespace is listed in `WorkloadNamespaces`, or that is nil and `workloads/<file>` has no record (the cluster-wide read succeeded); (3) no rejection touches the list's domain, kind · namespace (§6.4.1). Only rejections invalidate it: the manifest fields of §6.4.3 that count are rejections; `InstallsOmitted`, `ReplicasOmitted`, `CollectorsOmitted`, `OutsideBoundOmitted`, discovery scope cuts, and `WorkloadNamespacesOmitted` for a listed namespace are not. A failed item check makes the list `NotCollected` and keeps no item |
+| Workload lists (Pods, Deployments, Services, EndpointSlices) | all hold (D-160): (1) the path's class is evidence (§6.4.1) and the member decodes as a `List`; every item has the expected kind, that namespace, a name and a UID; no two items share a name or a UID; (2) the domain was requested: the namespace is listed in `WorkloadNamespaces`, or that is nil and `workloads/<file>` has no record (the cluster-wide read succeeded); (3) no rejection touches the list's domain, kind · namespace (§6.4.1). Only rejections invalidate it: the manifest fields and collector outcomes of §6.4.3 that count are rejections, `CollectorsOmitted` among them; `InstallsOmitted`, `ReplicasOmitted`, `OutsideBoundOmitted`, discovery scope cuts, and `WorkloadNamespacesOmitted` for a listed namespace are not. A failed item check makes the list `NotCollected` and keeps no item |
 | Events | never `Complete`. The record-status mapping below applies first: a `denied` record gives `Denied`, `failed`, `timeout` or `dropped` gives `Failed`, and so on, with no items (review r6). Only a usable record then goes through the workload item checks: it decodes as a `List`, every item is an Event of that namespace with a name and a UID, and no two items share a name or a UID. A usable record that fails decode or these checks is `NotCollected` and keeps no item. The writer drops Events whose latest time is before `Window.Since`, so a list that passes the checks, even an empty one, is `Filtered`, with the filter in the listing domain: `List.Since = Window.Since` (review r4 #3). An empty Events list never proves "no Events" |
 | Namespaces | `WorkloadNamespaces` set and not clipped, and every listed namespace has a usable `namespace.yaml` whose name matches |
 | A resource kind | **Not evaluated in `v0.10.0` (D-158): lists read `NotCollected`; usable members whose path matches and whose group version usable discovery serves are observations.** When a promotion needs it: the manifest is whole; the `resources` collector is `ok`; no record at `resources`, `resources/<group>`, `resources/<group>/<Kind>` or below is not `ok`; every record of the kind is usable and its object matches its path; the kind has at least one record. A served kind with no records is `NotCollected`; exclusions make it `Filtered` |
@@ -272,26 +272,29 @@ A rejection **touches** a domain, kind K in namespace N, when it is not `NoObjec
 | any other path; the manifest | no domain: anywhere |
 | an observation | its raw kind and namespace, and the domains of the list ID it names |
 
-**One class per archive path.** frombundle reads every record of a path P, and P's payload member, once. It gives P exactly one class:
-1. **Evidence:** exactly one `ok` record, committed and passing `kgwbundle.ItemEvidence`; every other record of P is not `ok` and has no content type; a reader consumes the member and accepts it.
-2. **No response:** every record of P is not `ok` and has no content type, P has no member, and P is not a Deployments LIST path. The writer records an API error this way: `sink.Error` writes a record with no content type (kgwctl `80e9817`, `internal/bundle/sink.go:186-199`). This is a list state (§5.3). It is no copy, so another qualifying read may decide (D-159). A failed or denied single GET, such as `install/<ns>/<name>.yaml`, is in this class.
-3. **Rejection:** anything else. P gets one rejection whose `Reason` is the first that applies, and one more rejection for each further record that held a response and lost it, so two refused members at one path stay two rejections:
-   - a failed or denied Deployments LIST: an untyped record that is not `ok` at `workloads/<ns>/deployments.yaml`, `workloads/deployments.yaml`, or `resources/apps/Deployment` and below. The writer keeps the pages it read and then returns only the error when a later page fails (kgwctl `collect/resources.go:278-300`, used by `collect/workloads.go:48-72`), so a `v0.2.1` record cannot tell a first-page failure from a later one. Its domain is Deployment in that namespace, or in any namespace for a cluster-wide path, and there is no fallback inside it. A writer signal "no page received" would let a later release relax this (a candidate writer field, §11). The list state of §5.3 still applies;
+**Rules that apply per record, first.** Before any class is chosen, frombundle emits these rejections. Each is independent of the class of its path and of every other rule.
+- **A failed or denied Deployments LIST** blocks its domain, even when a usable member is committed at the same path. It is any record that is not `ok`, whatever its content type, whose path names Deployments (`workloads/<ns>/deployments.yaml`, `workloads/deployments.yaml`, `resources/apps/Deployment` and below). It is also such a record whose `Source.Operation` is `list` and whose path names no kind and no group other than `apps`. Three paths are exempt, because kgwctl records there only errors from before any request: `resources` (`collect/resources.go:135`, `216`), `install` (`collect/install.go:74`) and `cluster` (`collect/api.go:71`). The exact `install/<ns>/<name>.yaml` path is a single GET whatever its operation says (`install.go:76-82`), so it keeps its fallback. The domain is Deployment in the record's namespace (path or `Source.Namespace`), or in any namespace when that is cluster-wide or unknown. The reason: `collect.list` keeps the pages it read and returns only the error when a later page fails (`collect/resources.go:278-300`, used by `collect/workloads.go:48-72`), so a `v0.2.1` record cannot tell a first-page failure from a later one. The list state of §5.3 still applies. A writer signal "no page received" is a candidate writer field (§11).
+- **A record that held a response and lost it** is one rejection per record: a record of any status with a content type that committed no usable member. The writer starts every object write with content type `object` (`sink.go:27`, `records.go:132`). It keeps that type when it drops the response at the size cap or structure limit (`sink.go:48-53`), or at the member limit or archive budget (`commit.go:92-111`). So two refused members at one path are two rejections, and a refusal at a path that also has a failed LIST is one more rejection beside it.
+
+**One class per archive path.** frombundle then reads every record of a path P, and P's payload member, once. It gives P exactly one class:
+1. **Evidence:** exactly one `ok` record, committed and passing `kgwbundle.ItemEvidence`; every other record of P is not `ok`, has no content type and is not a Deployments LIST failure; a reader consumes the member and accepts it.
+2. **No response:** every record of P is not `ok`, has no content type and is not a Deployments LIST failure, and P has no member. The writer records an API error this way: `sink.Error` writes a record with no content type (kgwctl `80e9817`, `internal/bundle/sink.go:186-199`). This is a list state (§5.3). It is no copy, so another qualifying read may decide (D-159). A failed or denied GET at `install/<ns>/<name>.yaml` is in this class.
+3. **Rejection:** anything else that the per-record rules do not already cover, as one rejection whose `Reason` is the first that applies:
    - several `ok` records;
-   - a record that held a response and lost it: a record of any status with a content type that committed no usable member. The writer starts every object write with content type `object` (`sink.go:27`, `records.go:132`) and keeps it when it drops the response at the size cap or structure limit (`sink.go:48-53`), or at the member limit or archive budget (`commit.go:92-111`);
    - an `ok` record that fails `kgwbundle.ItemEvidence`: truncated, uncommitted, size mismatch, unverified source;
    - a member without a committed `ok` record of its size (`Bundle.Unlisted`);
    - a reader rejection: no decode, not one object or not a `List`, path mismatch, item checks (§5.3), first read-back not a fixed point (§10), not served (§5.5);
    - an `ok` member no reader consumes.
 
-The rejection's domains come from P's place, and from the content of its committed bytes when there are any. `NoObject` needs affirmative evidence: P has at least one record, and every record of P carries a content type that holds no object (`text`, `prometheus`, `json` or `config-dump`; only `object` holds objects). The manifest records alone settle this, so a size-mismatched log with no committed bytes is still `NoObject`. It applies to any path, so a downstream collector's `diagnostics/report.txt` written with `Sink.Text` is a coverage note only. A record with content type `object`, or with no content type, keeps the object-capable domain: the place's domain for a known object path, else anywhere. A known opaque path whose records carry a non-object type other than the one the path expects is still unconsumed and noted, but it hides no copy. Its `Lists` is P's one list, if frombundle builds one. Its `UIDs` come from one scan of P's committed bytes under kgwbundle's YAML limits, whatever the evidence gate said (§5.4). A `NoObject` rejection carries no UIDs.
+The rejection's domains come from P's place, and from the content of its committed bytes when there are any. `NoObject` needs affirmative evidence: P has at least one record, and every record of P carries a content type that holds no object (`text`, `prometheus`, `json` or `config-dump`; only `object` holds objects). The manifest records alone settle this, so a size-mismatched log with no committed bytes is still `NoObject`. A record with content type `object`, or with no content type, keeps the object-capable domain: the place's domain for a known object path, else anywhere. A known opaque path whose records carry a non-object type other than the one the path expects is still unconsumed and noted, but it hides no copy. Its `Lists` is P's one list, if frombundle builds one. Its `UIDs` come from one scan of P's committed bytes under kgwbundle's YAML limits, whatever the evidence gate said (§5.4). A `NoObject` rejection carries no UIDs.
 
 **Other emitters.**
 
 | Emitter | Rejection | `Lists` | `UIDs` |
 |---|---|---|---|
 | frombundle | a manifest field that can hide a copy (§6.4.3) | — | — |
-| frombundle | late writes at seal: `CollectorEntry.Late > 0` for a collector that can emit Deployments (§6.4.3) | — | — |
+| frombundle | collector outcomes: an unknown collector; a Deployment-capable collector that is late, failed or timed out (§6.4.3) | — | — |
+| frombundle | an `Excluded` count for `apps/Deployment` (§6.4.3) | — | — |
 | frombundle | a requested read with no outcome (§6.4.2) | the expected list | — |
 | assembly | an observation with no object, kind or name | the list it names | raw UID |
 | assembly | an observation that fails the JSON fixed point or the typed round-trip (§10) | its list | raw UID |
@@ -339,17 +342,22 @@ Manifest fields:
 | `Finalization` not `complete` | yes, anywhere | records may be missing |
 | `WorkloadNamespacesOmitted > 0` | Deployment · N, for each install namespace N that `WorkloadNamespaces` does not list | the expected reads of N are unknown |
 | `InstallsOmitted` | no | §6.2 rule 1 |
-| `CollectorEntry.Late > 0` for `install`, `workloads`, `resources`, or any collector this release does not know (a downstream one) | yes, anywhere | seal discards in-flight writes without a path record (kgwctl `internal/bundle/writer.go:155-160`, `run.go:150`), and these collectors can write Deployments |
-| `CollectorEntry.Late > 0` for `version`, `api`, `check`, `logs`, `controller-metrics`, `proxy-metrics`, `proxy-admin` | no | they write no objects; a coverage note |
-| `CollectorsOmitted > 0` | yes, anywhere | an omitted entry may carry a late count |
+| a collector this release does not know (any name other than the ten built-ins below) | yes, anywhere, whatever it wrote | the guarantee covers only the built-in collectors (below) |
+| `install`, `workloads` or `resources` with status `failed` or `timeout`, any status this release does not know, or `Late > 0` | yes, anywhere; `Finalization: complete` does not lift it | seal discards in-flight writes without a path record (kgwctl `internal/bundle/writer.go:155-161`, `run.go:150`), and a response that reaches seal before its sink call leaves no record and no late count (`staging.go:16-20`) |
+| `install`, `workloads` or `resources` with status `partial` or `skipped` | not by itself | `partial` means the collector finished and each failed item has its own record, which the per-record rules classify |
+| `version`, `api`, `check`, `logs`, `controller-metrics`, `proxy-metrics`, `proxy-admin` with any status or `Late` | no | they write no objects; a coverage note |
+| `CollectorsOmitted > 0` | yes, anywhere | an omitted entry may be an unknown collector or carry a late count |
+| an `Excluded` count of kind `apps/Deployment`, any reason | yes, anywhere | the writer keeps only a count by kind and reason, with no namespace (`sink.go:202-215`), and `Env.Keep` can drop a Deployment in the install namespace |
 | `ReplicasOmitted`, `OutsideBoundOmitted`, discovery `SelectorsOmitted` and `UnwatchedOmitted` | no | they hold no Deployment copy |
 | the manifest `Clipped` flag | not read | it only sums the counters above |
 
-These do not block and stay in `Result.Coverage`: a namespace outside the `-n` bound (never requested); a clipped CRD annotation; an unusable `served.json`; a cut or size-mismatched log; an unverified proxy file; a rejected Pods list; a rejected Deployments list of another namespace whose bytes name only that namespace; a downstream text artifact; a denied or failed GET of D (no response, so the workload copy decides).
+These do not block and stay in `Result.Coverage`: a namespace outside the `-n` bound (never requested); a clipped CRD annotation; an unusable `served.json`; a cut or size-mismatched log; an unverified proxy file; a rejected Pods list; a rejected Deployments list of another namespace whose bytes name only that namespace; a denied or failed GET of D (no response, so the workload copy decides).
 
-These do block, even beside a usable copy: a Deployment response in N that the writer dropped after the read; a failed or denied Deployments LIST of N or of the whole cluster (a later page may have been lost); a late write at seal by a collector that can emit Deployments. A capture whose role cannot list Deployments in N therefore reads could not check. `writer/reader-role-only` still decides, because its denied records are proxy files and the controller log.
+These do block, even beside a usable copy: a Deployment response in N that the writer dropped after the read; a failed or denied Deployments LIST of N or of the whole cluster, even with a committed retry (a later page may have been lost); a Deployment-capable collector that failed, timed out or was late at seal; any excluded Deployment; any unknown collector. A capture whose role cannot list Deployments in N therefore reads could not check. `writer/reader-role-only` still decides, because its denied records are proxy files and the controller log.
 
-Writer fixtures: `bounded-manifest` and `cut-manifest` (items omitted) and `v0.1.1` (no member limit) read could not check. Every other `writer/*` fixture decides, including `outside-bound`, `truncated-ok-log`, `identity-changed` and `reader-role-only`.
+**Scope of the guarantee.** A `v0.2.1` bundle does not account for every read, so the guarantee is narrowed with coarse rules instead of more path logic. It covers only kgwctl's built-in collectors at `80e9817`: `install`, `workloads`, `resources`, `version`, `api`, `check`, `logs`, `controller-metrics`, `proxy-metrics` and `proxy-admin`. A bundle from a downstream build that registers its own collectors does not decide 005 or the controller 021 in `v0.10.0`; its coverage is still reported. Per-collector read accounting is a candidate writer field (§11).
+
+Writer fixtures: `bounded-manifest` and `cut-manifest` (items omitted and an unknown collector) and `v0.1.1` (no member limit) read could not check. Every other `writer/*` fixture decides, including `outside-bound`, `truncated-ok-log`, `identity-changed`, `reader-role-only` and `partial-discovery` (its `resources` and `install` are `partial`; its failure records are at the exempt `resources` path and at `install/_cluster`).
 
 **The Q8 protections.**
 
@@ -405,9 +413,14 @@ The domain representation is settled here: a list of `Domain` values, so a union
 | Design review 5, 6: test expectations | the B.1 row of the plan |
 | Design re-review 1: a LIST that fails after some pages | §6.4.1 class 3, the Deployments LIST rule |
 | Design re-review 2: writes discarded at seal | §6.4.3 manifest table, `CollectorEntry.Late` |
-| Design re-review 3: opaque and downstream artifacts | §6.4.1, affirmative `NoObject` |
+| Design re-review 3: opaque and downstream artifacts | §6.4.1, affirmative `NoObject`; downstream collectors are outside the guarantee (§6.4.3) |
 | Design re-review 4: two refusals at one path | §6.4.1 class 3, one rejection per lost response |
 | Design re-review 5, 6: test contract | the B.1 row of the plan |
+| Third review 1: a committed retry masks a failed LIST | §6.4.1, per-record rules before the class |
+| Third review 2: a response lost at seal with `Late == 0` | §6.4.3, collector outcomes |
+| Third review 3: downstream LIST failures and Deployment exclusions | §6.4.3, unknown collectors and `Excluded`; scope of the guarantee |
+| Third review 4: `CollectorsOmitted` exemption | §5.3 workload row |
+| Third review 5, 6: controls and refusal counts | §6.4.1; the B.1 row of the plan |
 
 ## 7. Offline rules (D-153, D-157)
 
@@ -556,7 +569,10 @@ Filed 2026-12-04 as [kgwctl#24](https://github.com/DuncanDoyle/kgwctl/issues/24)
 5. **Comparison data.** The check report records `compare: {key, reason}` per finding, from `health.Finding.Compare`.
 6. **Recorded findings typed.** `DecodeCheckFindings(b)` in kgwbundle: install, ID, code, severity, resource, key, reason.
 
-Candidates from D-160, not yet filed: a LIST record that says whether any page was received, so a failure before the first page can allow fallback again (§6.4.1); and a typed per-path outcome for a write discarded at seal, so a late write blocks only its own domain (§6.4.3).
+Candidates from D-160, not yet filed:
+1. A LIST record that says whether any page was received, so a failure before the first page can allow fallback again (§6.4.1).
+2. Per-collector read accounting: every read a collector started, with its kind, namespace and outcome, including reads lost at seal before a sink call. With it, a late, failed or timed-out collector blocks only its own domains, and a downstream collector can be inside the guarantee (§6.4.3).
+3. A namespace on each `Excluded` count, so an excluded Deployment blocks only its namespace (§6.4.3).
 
 ## 12. snellius#79 (D-156)
 
