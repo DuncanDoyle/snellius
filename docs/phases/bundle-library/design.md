@@ -373,7 +373,7 @@ Assembly checks list membership before it uses completeness:
 - An observation naming an undeclared list ID is a rejection with the object's own domain. It qualifies nowhere.
 
 #### 6.4.6 Public API
-The rejection must cross from frombundle to `offline.Run`, so `offline.Input` gains `Rejections []Rejection` and `pkg/offline` gains `Rejection` and `Domain` (§4.1). **Owner approval of this API change is pending.** Exported, because:
+The rejection must cross from frombundle to `offline.Run`, so `offline.Input` gains `Rejections []Rejection` and `pkg/offline` gains `Rejection` and `Domain` (§4.1). The owner approved this API change on 2026-12-05. Exported, because:
 1. frombundle and plain callers must express the same evidence (R8; review finding 1).
 2. A hidden channel, such as an unexported field set through an internal package, fails open: a caller that rebuilds or merges an `Input` drops the rejections silently, and more could clear.
 3. Observations without an object, the only channel without a new field, are what made coverage, conflicts and the gate disagree (review findings 2 and 3).
