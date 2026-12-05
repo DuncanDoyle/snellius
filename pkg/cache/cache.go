@@ -28,18 +28,14 @@ import (
 	"k8s.io/client-go/metadata"
 	toolscache "k8s.io/client-go/tools/cache"
 
+	"github.com/DuncanDoyle/snellius/internal/cachefacts"
 	"github.com/DuncanDoyle/snellius/pkg/kinds"
 	"github.com/DuncanDoyle/snellius/pkg/objects"
 	"github.com/DuncanDoyle/snellius/pkg/trigger"
 )
 
 // Access reports whether a kind can currently be read.
-type Access struct {
-	OK  bool   `json:"ok"`
-	Err string `json:"error,omitempty"`
-	// Denied marks an Err the API server returned as 403 Forbidden.
-	Denied bool `json:"denied,omitempty"`
-}
+type Access = cachefacts.Access
 
 // ListTimeout bounds every List call an informer makes, so a hung list ends
 // as a recorded failure instead of keeping old evidence alive.
@@ -366,7 +362,7 @@ func (c *Cache) informer(client any, example runtime.Object, list toolscache.Lis
 // New creates the informers. Nothing runs until Start.
 func New(cfg Config) *Cache {
 	c := &Cache{now: cfg.Now, changes: cfg.Changes, dyn: map[schema.GroupVersionResource][]tracked{}, listOnly: map[schema.GroupVersionResource]bool{},
-		namespaces: normalize(cfg.Namespaces)}
+		namespaces: cachefacts.Namespaces(cfg.Namespaces)}
 	if c.now == nil {
 		c.now = time.Now
 	}
@@ -397,11 +393,11 @@ func New(cfg Config) *Cache {
 		pods := cfg.Kube.CoreV1().Pods(ns)
 		t := c.informer(cfg.Kube, &corev1.Pod{},
 			func(ctx context.Context, o metav1.ListOptions) (runtime.Object, error) {
-				o.LabelSelector = sel.String()
+				o.LabelSelector = cachefacts.LabelSelector(sel)
 				return pods.List(ctx, o)
 			},
 			func(ctx context.Context, o metav1.ListOptions) (watch.Interface, error) {
-				o.LabelSelector = sel.String()
+				o.LabelSelector = cachefacts.LabelSelector(sel)
 				return pods.Watch(ctx, o)
 			})
 		t.namespace = ns
@@ -418,11 +414,11 @@ func New(cfg Config) *Cache {
 		for _, sel := range cfg.DeploymentSelectors {
 			t := c.informer(cfg.Kube, &appsv1.Deployment{},
 				func(ctx context.Context, o metav1.ListOptions) (runtime.Object, error) {
-					o.LabelSelector = sel.String()
+					o.LabelSelector = cachefacts.LabelSelector(sel)
 					return deploys.List(ctx, o)
 				},
 				func(ctx context.Context, o metav1.ListOptions) (watch.Interface, error) {
-					o.LabelSelector = sel.String()
+					o.LabelSelector = cachefacts.LabelSelector(sel)
 					return deploys.Watch(ctx, o)
 				})
 			t.namespace = ns
@@ -450,16 +446,6 @@ func New(cfg Config) *Cache {
 		}
 	}
 	return c
-}
-
-// normalize deduplicates and sorts namespaces, dropping empty names; nil when none is left.
-func normalize(namespaces []string) []string {
-	out := slices.DeleteFunc(slices.Clone(namespaces), func(ns string) bool { return ns == "" })
-	slices.Sort(out)
-	if out = slices.Compact(out); len(out) == 0 {
-		return nil
-	}
-	return out
 }
 
 // scopes returns the namespaces a namespaced input is read in: all of them when cluster-wide.
@@ -601,10 +587,10 @@ func access(t tracked) Access {
 	return t.progress.access(t.inf.HasSynced())
 }
 
-// accessAll merges several informers of one kind: the first that is not OK wins.
-func accessAll(ts []tracked) Access {
-	for _, t := range ts {
-		if a := access(t); !a.OK {
+// accessAll merges the observed access of several informers of one kind: the first that is not OK wins.
+func accessAll(as []Access) Access {
+	for _, a := range as {
+		if !a.OK {
 			return a
 		}
 	}
@@ -642,17 +628,22 @@ type accessSet struct {
 	byNS map[schema.GroupVersionResource]map[string]Access
 }
 
-// put records ts, the informers of gvr. A cluster-wide cache merges them with
-// accessAll; a scoped one merges each namespace's that way and the namespaces to the worst.
-func (s *accessSet) put(c *Cache, gvr schema.GroupVersionResource, ts []tracked) {
+// put reads the access of ts, the informers of gvr, once each and returns it in
+// ts's order. A cluster-wide cache merges them with accessAll; a scoped one
+// merges each namespace's that way and the namespaces to the worst.
+func (s *accessSet) put(c *Cache, gvr schema.GroupVersionResource, ts []tracked) []Access {
+	as := make([]Access, len(ts))
+	for i, t := range ts {
+		as[i] = access(t)
+	}
 	if c.namespaces == nil || len(ts) == 0 || ts[0].namespace == metav1.NamespaceAll {
-		s.all[gvr] = accessAll(ts)
-		return
+		s.all[gvr] = accessAll(as)
+		return as
 	}
 	byNS := make(map[string]Access, len(c.namespaces))
-	for _, t := range ts {
+	for i, t := range ts {
 		if a, seen := byNS[t.namespace]; !seen || a.OK {
-			byNS[t.namespace] = access(t)
+			byNS[t.namespace] = as[i]
 		}
 	}
 	agg := Access{OK: true}
@@ -664,28 +655,30 @@ func (s *accessSet) put(c *Cache, gvr schema.GroupVersionResource, ts []tracked)
 		s.byNS = map[schema.GroupVersionResource]map[string]Access{}
 	}
 	s.byNS[gvr] = byNS
+	return as
 }
 
 // walk reads every store once and calls visit per object: each served kind,
 // then Namespaces, then Pods and Deployments deduplicated by UID across their
 // informers. It returns every kind's access and whether every informer has
-// synced or failed. Snapshot and Fingerprint share it so they always agree.
+// synced or failed, both from one read of each informer's access. Snapshot and
+// Fingerprint share it so they always agree.
 func (c *Cache) walk(visit func(gvr schema.GroupVersionResource, o any)) (accessSet, bool) {
 	acc := accessSet{all: make(map[schema.GroupVersionResource]Access, len(c.dyn)+6)}
 	synced := true
 	settled := func(a Access) bool { return a.OK || a.Denied || (a.Err != "" && !c.listed) }
 	for gvr, ts := range c.dyn {
-		acc.put(c, gvr, ts)
-		for _, t := range ts {
-			synced = synced && (c.listOnly[gvr] || settled(access(t)))
+		as := acc.put(c, gvr, ts)
+		for i, t := range ts {
+			synced = synced && (c.listOnly[gvr] || settled(as[i]))
 			for _, o := range t.inf.GetStore().List() {
 				visit(gvr, o)
 			}
 		}
 	}
 	acc.all[NamespacesGVR] = access(c.ns)
-	acc.put(c, PodsGVR, c.pods)
-	acc.put(c, DeploymentsGVR, c.deploys)
+	podAccess := acc.put(c, PodsGVR, c.pods)
+	deployAccess := acc.put(c, DeploymentsGVR, c.deploys)
 	synced = synced && settled(acc.all[NamespacesGVR])
 	for _, o := range c.ns.inf.GetStore().List() {
 		visit(NamespacesGVR, o)
@@ -694,9 +687,10 @@ func (c *Cache) walk(visit func(gvr schema.GroupVersionResource, o any)) (access
 	for _, group := range []struct {
 		gvr schema.GroupVersionResource
 		ts  []tracked
-	}{{PodsGVR, c.pods}, {DeploymentsGVR, c.deploys}} {
-		for _, t := range group.ts {
-			synced = synced && settled(access(t))
+		as  []Access
+	}{{PodsGVR, c.pods, podAccess}, {DeploymentsGVR, c.deploys, deployAccess}} {
+		for i, t := range group.ts {
+			synced = synced && settled(group.as[i])
 			for _, o := range t.inf.GetStore().List() {
 				if uid := o.(metav1.Object).GetUID(); !seen[uid] {
 					seen[uid] = true
@@ -756,9 +750,9 @@ func (c *Cache) Snapshot() *Snapshot {
 		RequestedNamespaces: slices.Clone(c.namespaces)}
 	var svcs []*serviceEntry
 	var eps []*sliceEntry
-	var p printer
+	var p cachefacts.Printer
 	acc, synced := c.walk(func(gvr schema.GroupVersionResource, o any) {
-		p.add(gvr, o)
+		p.Add(gvr, o)
 		if gvr == ProxyPodsGVR {
 			s.ProxyPods = append(s.ProxyPods, o.(*corev1.Pod))
 			return
@@ -773,9 +767,9 @@ func (c *Cache) Snapshot() *Snapshot {
 		case *appsv1.Deployment:
 			s.Deployments = append(s.Deployments, v)
 		case *corev1.Event:
-			s.Events = append(s.Events, eventFact(v))
+			s.Events = append(s.Events, cachefacts.EventFactOf(v))
 		case *metav1.PartialObjectMetadata:
-			s.CRDs = append(s.CRDs, crdMeta(v))
+			s.CRDs = append(s.CRDs, cachefacts.CRDMetaOf(v))
 		case *serviceEntry:
 			svcs = append(svcs, v)
 		case *sliceEntry:
@@ -808,7 +802,7 @@ func (c *Cache) Snapshot() *Snapshot {
 	if c.evf != nil {
 		s.EventDeltas, s.EventHistoryUnknown, s.EventsCapped = c.evf.view(s.TakenAt)
 	}
-	s.Source = p.finish(acc)
+	s.Source = p.Finish(acc.all, acc.byNS)
 	return s
 }
 

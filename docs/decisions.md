@@ -1896,3 +1896,146 @@ Measured on the reference machine, 5 runs per world:
 **Decision:** Point 2 of D-089 changes: the local stdio MCP is hosted by a downstream CLI build on kgwctl `pkg/cli`, not by public kgwctl. The remote MCP on Snellius no longer waits for the local form. The shared read-only tool set stays a Snellius package that both hosts use (D-089 point 1).
 
 **Consequences:** The roadmap's MCP milestone lists the remote MCP on Snellius as its public form. Points 1, 3 and 4 of D-089 stand.
+
+## D-150 — E16 ships first as a library-only minor, `v0.10.0` (2026-12-04, bundle library design)
+**Status:** accepted (owner, 2026-12-04, with design r8 and the plan) (owner, 2026-11-29: a library-only minor before the bundle-mode UI; owner 2026-12-04: `v0.10.0`, Phase 9 becomes `v0.11.0`)
+
+**Context:** kgwctl Phase 4c.4 needs the Snellius engine to run once on a support bundle (edge E16, snellius#74). The owner wants the library before bundle mode, which comes after Phase 9. kgwctl's design guessed `v0.11.0`, assuming Phase 9 ships first. The Phase 9 design, not yet approved, names `v0.10.0`.
+
+**Decision:** The bundle library ships alone as `v0.10.0`, the next minor after `v0.9.3`, with the snellius#79 fix. No UI, no API endpoint and no bundle-mode authorization. Design: `docs/phases/bundle-library/design.md`.
+
+**Alternatives:** wait for Phase 9 and tag `v0.11.0` (kgwctl 4c.4 waits weeks for a small change); a patch tag (the release adds exported API, so it is a minor).
+
+**Consequences:** Phase 9 ships as `v0.11.0`; its design's "Ships as" line changes when it is approved. The exported contract is listed in design §14.
+
+## D-151 — Shared snapshot transforms; private offline assembly; one kgwbundle importer (2026-12-04, bundle library design r2)
+**Status:** accepted (owner, 2026-12-04, with design r8 and the plan); amended in r2 after `phases/bundle-library/reviews/design-codex.md` #9
+
+**Context:** An offline run needs the same snapshot facts a live one-shot gives: Pod and Deployment selection, Service, EndpointSlice and Event facts, CRD metadata and fingerprint. Those transforms are unexported in `pkg/cache`. r1 exported `cache.Assemble`, whose contract is not settled and which no consumer needs. `ListOnce` returns transformed facts, so a plain-input caller cannot build its input from it.
+
+**Decision:** The transforms move to `internal/cachefacts`, used by the informers and by offline assembly. Assembly is unexported in `pkg/offline`. `pkg/offline` holds the input, the run, the result and the comparison, with no archive import. `pkg/offline/frombundle` is the only package that imports kgwbundle. The tagged contract is `pkg/offline`, `frombundle.Input` and the comparison key; `Access.NotCollected`, `ModeOffline`, `AvailNotCollected`, `Offline` wiring fields and `Finding.CompareKey` are exported wiring, not contract.
+
+**Alternatives:** an exported `cache.Assemble` (r1; unsettled contract); `ListOnce` over client-go fake clients (test fakes in production; they ignore the Events field selector; an error cannot say "not collected"); one `pkg/bundle` (clashes with kgwctl's `pkg/bundle`); building facts in `pkg/offline` (copies the transforms).
+
+**Consequences:** The transform move keeps the existing cache tests and fingerprints unchanged. A boundary test keeps kgwbundle in `frombundle` and client-go clients out of `pkg/offline`. A plain-input caller lists raw objects itself. (r8) `v0.10.0` has no overlay support; overlays come with kgwctl Phase 5 as an additive API change with their own design note (design §10).
+
+## D-152 — Positive evidence kept; absence only from proven-complete listing domains (2026-12-04, bundle library design r2)
+**Status:** accepted (owner, 2026-12-04, with design r8 and the plan); amended in r2 after review #3, #4, #10, #11
+
+**Context:** kgwbundle `v0.2.1` records no list outcome: an empty resource list writes no item, so "no record" can mean "none" or "not listed" (kgwctl Phase 4c design §5.2). kgwctl D-037 and D-040 say missing data never reads as clean. r1 dropped usable objects of incomplete lists, folded three namespace domains into one bound, missed several manifest clipping counters, and replayed failed discovery as "not served".
+
+**Decision:**
+- Objects from usable items always enter the snapshot. Completeness only decides whether absence means "none".
+- Three domains stay apart: the resource bound (`-n`, never a filter), per-input listing domains, and per-install discovery scope.
+- A manifest is whole only when every omission counter (including `WorkloadNamespacesOmitted`, `InstallsOmitted` and the discovery-scope counters) is 0, `MemberLimit` is present with no refusals, it is not truncated, finalization is `complete`, and `Metadata(ManifestFile).Clipped` is false.
+- Complete in `v0.2.1`: a validated workload `List` file per namespace; Namespaces only for a proven population; a resource kind with at least one record, all usable, in a whole manifest with the `resources` collector `ok`; proxy Pods when the inventory is valid, `ok`, reconciled with the listed replicas, and only in its own domain.
+- Discovery maps client-free to served, absent or unknown per group version. The engine resolver falls back per resource within an answered group version, as `kinds.Resolve` does; unknown kinds stay in the served list with lists not collected and lower-version objects visible. The reference Catalog is built separately, with unknown groups unknown (r3, review N6).
+- A not-collected input gives `AvailNotCollected`, not KGWUI-008.
+- (r3, review N5; r4) Every observation keeps its source and list. Two observations of one object are one object when both carry a non-empty UID and `resourceVersion` and these are equal. When either tuple is empty, as in Namespace files with only name and labels, they are one object only if their content is equal; differing content is a conflict. Every branch that touches a conflicted object reads "could not check". An observation from another read never enters a population that a different list declared complete. Workload list items must have the expected kind, namespace, a name and a UID, without duplicates.
+- (r5, review r4 #3; r6) A time-filtered list is `Filtered`, never `Complete`, with its filter in the listing domain (`List.Since`). Events lists are filtered by `Window.Since`, so an empty one never proves "no Events". (r7, review r6) The record-status mapping applies first (`denied` → `Denied`, `failed` → `Failed`, and so on). Only a usable record then passes the workload item checks (kind, namespace, name, UID, no duplicates); a usable record that fails decode or these checks is `NotCollected` and keeps no item.
+- (r8, review r7) Every observation is a read; `v0.10.0` has no overlay support. The overlay rules of r6 and r7 are removed. Overlays come with kgwctl Phase 5, with a design note that settles status invalidation, detection from read against overlay copies, install identity for overlay-only objects, and `Pinned` matching (design §10).
+- (r4) The ownership edges of r3 are moved to the promotion requirements (design §7.3); no decision in `v0.10.0` uses them.
+
+**Alternatives:** treat a served registry kind as empty when the `resources` collector is `ok` (relies on writer behaviour the bundle does not record; open question 1); read the recorded "cluster access" result (mixes capture-time evidence into the recompute); keep the last observation of a duplicated object (hides disagreement).
+
+**Consequences:** On `v0.2.1` bundles, conclusions over kinds with no objects read "could not check". Design §11 proposes list outcomes to kgwctl.
+
+## D-153 — One offline run, evaluated in offline mode, with one assessment (2026-12-04, bundle library design r2)
+**Status:** accepted (owner, 2026-12-04, with design r8 and the plan) (owner input 2 on snellius#74; kgwctl Phase 4c design §7); amended in r2 after review #5, #7, #8, #9
+
+**Context:** Holds and grace periods decide over time; history branches count growth or Event deltas. r1 classified results after `Compute` and exported the raw model, so a renderer could show green where the result said "could not check". r1's four check classes did not describe real branches.
+
+**Decision:** An offline run fixes `Now` and the clock at the manifest end, uses a fresh engine and computes once. `engine.Config.Offline` carries offline mode into `health.Evaluate`. Each registered check has an unexported branch matrix entry: decide-now or could-not-check, with prerequisite, positive evidence and unknown path. A decide-now branch marks the subjects it assessed. Any could-not-check branch, any check without an entry (every downstream check), and any pending or holding result never reads clean, and the roll-up never reads an offline install as healthy. No raw model is exported. (r3, r4) The fail-closed rewrite applies per branch inside `health.Evaluate`, before a check's output is stored for dependent checks and before roll-up, also where live code returns OK with no findings (`backend status` on an empty Backend set, `status progress` without 003 warnings, a fresh 024 release state). Offline, `RollUp` does not ignore not-available results: any could-not-check result makes the install `unknown`.
+
+**Alternatives:** classify after `Compute` (two assessments); export the class metadata for downstream checks (unsettled; no consumer needs it); use creation times as first sight (not proof for a hold).
+
+**Consequences:** A test requires a matrix entry for every registered check and code. Live behaviour does not change.
+
+## D-154 — Comparison per finding on a comparison key (2026-12-04, bundle library design r2)
+**Status:** accepted (owner, 2026-12-04, with design r8 and the plan); the owner confirmed that equality compares severity and the reason token, not facts (design §17 question 4) (owner input 1 on snellius#74; kgwctl Phase 4c design §7); amended in r2 after review #1, #2
+
+**Context:** A bundle holds the check report from capture time, in kgwctl's schema. r1 cleared a recorded finding when its check decided as a whole, but one check can decide one branch or subject and not another (KGWUI-024 `withheld` and `released`; KGWUI-023 with a missing route list). Finding IDs rank siblings, so an ID can move to another condition.
+
+**Decision:** Recorded and recomputed findings stay in separate lists. Matching uses a comparison key: install, code, branch, subject and a meaning key, computed before IDs are ranked. Equality is severity plus a reason token. (r3, reviews N3, N7) The producing branch sets both as explicit fields (`health.Finding.Compare`), never parsed from rendered text; 021 keys on the live subjects (the controller Deployment, or the Gateway for proxy rollouts). (r4) A recorded finding clears only when its exact key (code, branch, subject, meaning key) was assessed in this run. A recorded entry without enough identity is undecided, never cleared; legacy reports match on install, code and resource only for 005 and the controller case of 021 (design §8.1). Every other code is undecided in `v0.10.0`. (r5, review r4 #4; r6) A legacy match with the same severity and no recorded reason token is undecided offline, because its reason cannot be compared. There are four classes; r5's fifth class is dropped. The caller supplies recorded findings. The `Unestablished` link and the 004 first-parent rule return with their promotions.
+
+**Alternatives:** match on finding ID (moves between siblings); check-wide clearing (r1); Snellius parses kgwctl's report (couples Snellius to another tool's schema).
+
+**Consequences:** kgwctl reports should record the comparison key (design §11). Until they do, most recorded findings read undecided.
+
+## D-155 — No cross-read join in `v0.10.0`; writer fields proposed (2026-12-04, bundle library design r2, amended r4)
+**Status:** accepted (owner, 2026-12-04, with design r8 and the plan); the §11 request is filed as [kgwctl#24](https://github.com/DuncanDoyle/kgwctl/issues/24); amended in r2 after review #6, #10; in r3 after N4; in r4 after `reviews/design-codex-r3.md` #5
+
+**Context:** Checks join metrics with objects, and routes with Services and EndpointSlices. In `v0.2.1`, `capturedAt` is staging time, not read time, so a bundle gives no defined path to a read window. r2 and r3 tried a tolerance on the capture span and a positive-only KGWUI-024 rule; both still needed an ownership chain and a time mapping the format does not record.
+
+**Decision:** No decision in `v0.10.0` joins separate reads in time. `Observation.Observed` and `List.Observed` stay zero for `v0.2.1` bundles, and the join tolerance and controller-metrics input leave the API until the branches that need them are promoted. Design §11 proposes, as one `cross-repo` issue after owner approval: list outcomes with list IDs that keep `denied`, read windows per list and item, label and redaction provenance, install completeness, comparison data (key and reason) in the check report, and typed recorded findings.
+
+**Alternatives:** a tolerance on the capture span (r2, r3; still no read window, and staging times are not reads); trust `capturedAt` as read time (it is not).
+
+**Consequences:** KGWUI-024 and every other cross-read branch reads "could not check" until a promotion minor after the writer fields land.
+
+## D-156 — `walk` observes each informer's access once (2026-12-04, snellius#79)
+**Status:** accepted (owner, 2026-12-04, with design r8 and the plan) (kgwctl request); amended in r2 after review #13
+
+**Context:** `(*Cache).walk` reads an informer's access for `Access`, then again for `Synced`. An informer that syncs in between gives `Synced` true while its kind still reads loading. kgwctl hit it in CI. Present in `v0.9.0` … `v0.9.3`.
+
+**Decision:** Observe each informer's access once per walk and derive both values from it, for served kinds, Pods and Deployments. `Synced` comes from each required informer's observed state, not from the aggregate `Access`, which can hide one.
+
+**Alternatives:** document the race (consumers rely on one pass being consistent).
+
+**Consequences:** Ships in `v0.10.0`. Tests: a flipping `HasSynced`; a scoped or multi-selector input with one denied and one loading informer; list mode with a failed required informer; `Snapshot` and `Fingerprint` each on their own walk.
+
+## D-157 — `v0.10.0` ships the framework and decides only KGWUI-005 and the controller case of KGWUI-021 (2026-12-04, bundle library design r2, amended r3 and r4)
+**Status:** accepted (owner, 2026-12-04: option A of design §17 question 1); changes kgwctl 4c.4 acceptance. Earlier forms: parent ruling after `reviews/design-codex.md` (r2) and after `reviews/design-codex-r2.md` (r3).
+
+**Context:** Three review rounds found P1s in every branch that needs an ownership chain checked at assignment time, a time join across separate reads, or labels that redaction may have rewritten (`reviews/design-codex-r3.md` #1–#6): KGWUI-004, 023, 024 and the proxy case of 021. A `v0.2.1` bundle cannot prove these: read windows, list outcomes, label provenance and install completeness are future writer fields. Patching branch by branch did not converge.
+
+**Decision:** `v0.10.0` ships the framework: assembly with provenance and conflict handling, coverage, fail-closed per branch, comparison on exact keys, the result model, and the snellius#79 fix. It decides only branches that need no ownership chain, no cross-read time join and no label-based proof: KGWUI-005 and the controller case of KGWUI-021, both on the controller Deployment of an install listed in `Input.Installs` (from the manifest, or declared by a plain-input caller; design §6.2). (r5, review r4 #1, #2; r6) Both decide only from current status (`metadata.generation > 0` and `status.observedGeneration == metadata.generation`); `spec.replicas: 0` may decide 005 from spec alone, and a stale `ProgressDeadlineExceeded` never decides. The controller case of 021 decides only with the built-in `process.Kube` source; with a pack's own process source it reads "could not check", because that source says Deployments are not authoritative for its processes. Everything else, including 004, 023, 024 and the proxy case of 021, reads "could not check". Each of those is promoted in a later additive minor once kgwbundle carries the design §11 writer fields, with its own design note and Codex review. Design §7.3 keeps the promotion requirements, including the r2 and r3 findings. The "cleared offline" acceptance case uses 005.
+
+**Alternatives:** keep 004, 023 and 024 positive with further proof work on `v0.2.1` data (r3's scope; more rounds, a later tag, and still mostly "could not check" on real bundles); model every branch now (r1).
+
+**Consequences:** kgwctl 4c.4's acceptance cases for 004, 023 and 024, its skew case, and parity on those codes cannot pass on `v0.10.0`. kgwctl amends its acceptance or waits for the promotion minors. Promoting a branch is additive; narrowing what decides is a decision entry.
+
+## D-158 — `v0.10.0` claims completeness only for the inputs its decisions read (2026-12-04, bundle library step 4)
+**Status:** accepted by the parent during implementation, owner to confirm; narrows design §5.3 and §13.1, in the same direction as D-157.
+
+**Context:** Two Codex rounds on step 4 (`phases/bundle-library/reviews/step4-codex.md`) found five, then three, P1s in the completeness rules for resource kinds (`resources/`) and the proxy inventory: namespace-list denials at the exact list path, scope taken from another version of the kind, aggregated exclusions, duplicate replica rows. Each fix exposed another case. No `v0.10.0` decision reads these populations: KGWUI-005 and the controller case of 021 read the controller Deployment from `install/` and `workloads/` (design §6.2).
+
+**Decision:** In `v0.10.0`, completeness is claimed only for workload lists (Pods, Deployments, Services, EndpointSlices), Namespaces, and Events (`Filtered`, never `Complete`). Resource kinds, the proxy inventory and CRD metadata are never complete: their lists read `NotCollected` with the note "completeness not evaluated in this release", and snapshot access to them is not OK. Usable `resources/` members whose object matches its path, and whose own group version usable discovery serves, stay observations. CRD metadata is a coverage note only. The completeness rules, with the review findings, move to the promotion requirements (design §7.3) and land with the first promotion that reads those populations.
+
+**Alternatives:** keep fixing the rules case by case (rejected: not converging, and nothing in this release reads the result).
+
+**Consequences:** kgwctl's coverage view shows Gateway API resources as observed but not complete on every `v0.10.0` bundle. Format 0 bundles keep no resource observations, because nothing proves their versions. Step 4 shrinks: the removed completeness code is not shipped.
+
+## D-159 — Offline threat model: buggy or partial writer output, not a hostile bundle (2026-12-04, bundle library step 5 and Q8)
+**Status:** accepted by the parent during implementation, owner to confirm.
+
+**Context:** Step 5's seven Codex rounds and the Q8 review kept finding inputs that could clear a recorded finding, each crafted by hand: `-0.0` against `0`, a fractional `json.Number`, an `int32` overflow, an `items` array inside a single object, `.nan`. A bundle is one archive. It also holds the check report that the recorded findings come from, so whoever can craft its objects can also delete a recorded finding. No offline rule can protect a comparison against the author of the bundle.
+
+**Decision:**
+1. **In scope.** Offline runs defend against writer output whose gaps are observable: a cut, filtered, denied, failed, truncated or refused read, a member that does not decode, and copies of one object that disagree. Within the affected evidence domain (the list, or for the controller branches the Deployment copies of that namespace, design §6.2), such output never reads as complete, healthy or cleared (design §1). A read that failed without writing a copy leaves an independent read free to decide.
+2. **Producer guarantee relied on.** For the fields a decision reads, a usable member holds the API server's response for that object, unchanged except for documented redaction and documented projections (such as Namespace files that hold only name and labels; kgwbundle evidence and redaction rules). An omission that leaves bytes identical to a valid API response, such as a field dropped from every copy, is not detectable offline; it is a writer bug for kgwctl to prevent, not a library rule.
+3. **Out of scope.** A bundle crafted to deceive. Its author also controls the check report that recorded findings come from, so no offline rule protects the comparison. Integrity is the reader's job (`kgwbundle.Read`, including how it decodes YAML numbers) and the job of how the bundle was obtained.
+4. **Two general rules** cover malformed encodings at Snellius's first decode of the reader's output, for bundle and plain input alike (design §5.4, §10): (a) an observation of a kind assembly converts is evidence only when every value at a path the typed schema knows reads back unchanged through raw → typed → raw, with null, empty and zero counted as absent and unknown paths ignored; the JSON read-back must also reach a fixed point; (b) an observation that is unusable for any reason keeps its UID as a claim that conflicts every other copy, recovered from the raw payload when the evidence gate rejects it, and where no bounded recovery is possible its list is not complete.
+5. Findings that need a crafted encoding are out of scope for `v0.10.0` unless they break rule 4.
+6. **Clean-capture gate (amended during Q8).** Routing every rejected copy to its namespace kept leaking at the edges (Q8 reviews r4–r6). So 005 and the controller case of 021 decide only on a clean capture: a whole manifest (except `InstallsOmitted` alone), no member unlisted, refused, uncommitted, rejected or unusable anywhere, usable discovery, no observation dropped at normalization, and no conflicted object. Any observable gap anywhere makes both branches read "could not check" for every install. Coverage and observations are reported as before.
+
+**Alternatives:** keep patching each crafted case (rejected: not converging, and it buys no protection against an author who controls the recorded findings).
+
+**Consequences:** kgwctl and Snellius bundle mode should state that offline results are only as trustworthy as the bundle's origin. A signed or checksummed bundle is a kgwctl topic, not a library one.
+
+## D-160 — Structured rejections and a controller-scoped evidence rule (2026-12-05, bundle library phase review)
+**Status:** accepted (owner, 2026-12-05: "Approve"); implemented in planned sub-phase B.1 (`phases/bundle-library/phase-B.1-brief.md`).
+
+**Context:** The phase review (`phases/bundle-library/reviews/phase-codex.md`) found three false "cleared offline" paths and one design cost. All of them come from turning rejections into note text and fake observations and parsing them back. The design cost: the whole-capture gate of D-159 item 6 blocks valid captures such as `writer/outside-bound`, and lets coverage wording decide.
+
+**Decision:**
+1. `frombundle` and plain-input assembly record each rejection as one structured value: the reason, the affected listing domain, and any recoverable UID. Coverage notes, list completeness, conflict claims and the decision rule are all derived from these values. Nothing parses note text.
+2. 005 and the controller case of 021 decide when the evidence domain of the selected controller Deployment is clean. That domain is: its qualifying read, every copy of a Deployment in its namespace, the requested reads of that namespace, and any manifest gap that could hide such a copy. Gaps outside that domain stay in coverage and do not block.
+3. A check with no enabled branch offline does not run; it reads "could not check".
+4. This supersedes D-159 item 6. D-159's threat model and its two general rules stay.
+
+**Alternatives:** keep the whole-capture gate and patch the three paths (rejected: the review shows the duplication is the cause); ship `v0.10.0` with no decisions (rejected by the reviewer and by kgwctl D-041, which needs the 005 "cleared offline" case).
+
+**Consequences:** `v0.10.0` waits for B.1 and its review. Valid captures with unrelated gaps decide again.
+
+**Amendment (owner, 2026-12-05):** the rejection crosses from frombundle to `offline.Run` as exported API: `offline.Rejection`, `offline.Domain` and `Input.Rejections` join the tagged contract (design §4.1, §6.4.6). Adapters that rebuild an `Input` must keep `Rejections`.
