@@ -280,7 +280,9 @@ A rejection **touches** a domain, kind K in namespace N, when it is not `NoObjec
   | `workloads/<ns>/deployments.yaml`, `workloads/deployments.yaml`, `resources/apps/Deployment` and below | Deployments: the rule applies |
   | `workloads/<ns>/<file>` or `workloads/<file>` for another file; `resources/<group>/<Kind>` and below for another kind; `resources/<group>` for a group other than `apps` | that kind or group: not Deployments |
   | `install/_cluster` | GatewayClass (`collect/install.go:90-97`): not Deployments |
-  | `proxies`, `controller/<ns>` and below | the Pod inventory and per-Pod reads (`internal/bundle/inventory.go:73-97`): not Deployments |
+  | `proxies`, `proxies/<ns>` (the Pod inventory scoped by `-n`), `controller/<ns>`, and below each | the Pod inventory and per-Pod reads (`internal/bundle/inventory.go:73-97`): not Deployments |
+  | `cluster/served.json` | API discovery (`collect/api.go:60-66`): not Deployments |
+  | `cluster/crds.json` | the CRD metadata LIST (`collect/api.go:115-129`): not Deployments |
   | `resources` | partial API discovery or an invalid group or kind, before any Deployment object request (`collect/resources.go:127-136`, `213-228`): exempt |
   | `install` | file-name validation before the Deployment GET (`collect/install.go:71-83`): exempt |
   | `cluster` | incomplete API discovery, after a discovery request that cannot return Deployment objects (`collect/api.go:60-72`): exempt |
@@ -308,7 +310,7 @@ The rejection's domains come from P's place, and from the content of its committ
 |---|---|---|---|
 | frombundle | a manifest field that can hide a copy (§6.4.3) | — | — |
 | frombundle | collector outcomes: an unknown collector; a Deployment-capable collector that is late, failed or timed out (§6.4.3) | — | — |
-| frombundle | an `Excluded` count for `apps/Deployment` (§6.4.3) | — | — |
+| frombundle | a positive `Excluded` count for `apps/Deployment` or for the folded kind `other` (§6.4.3) | — | — |
 | frombundle | a requested read with no outcome (§6.4.2) | the expected list | — |
 | assembly | an observation with no object, kind or name | the list it names | raw UID |
 | assembly | an observation that fails the JSON fixed point or the typed round-trip (§10) | its list | raw UID |
