@@ -445,8 +445,9 @@ func TestDeploymentEvidenceGate(t *testing.T) {
 				t.Errorf("%s: recorded %s: %s; want undecided", name, d.Recorded.Code, d.Class)
 			}
 		}
-		if !slices.ContainsFunc(r.Coverage, func(n CoverageNote) bool { return n.Input == "capture" }) {
-			t.Errorf("%s: coverage %+v; want the clean-capture note", name, r.Coverage)
+		// Changed in B.1: the note names the blocked install, not the whole capture (design §6.4.3).
+		if !slices.ContainsFunc(r.Coverage, func(n CoverageNote) bool { return n.Input == "install kgw.kgateway" }) {
+			t.Errorf("%s: coverage %+v; want the install's evidence note", name, r.Coverage)
 		}
 	}
 }

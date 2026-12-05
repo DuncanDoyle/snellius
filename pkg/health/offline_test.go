@@ -236,7 +236,20 @@ func TestOfflineControllerNotReady(t *testing.T) {
 	}
 }
 
+// withEntry adds a test-only matrix entry for c, with one branch that runs but never decides
+// when eligible, else one that could not check; it is removed when the test ends.
+func withEntry(t *testing.T, c funcCheck, eligible bool) {
+	t.Helper()
+	b := cnc("test", CodeConditionFalse)
+	if eligible {
+		b.decide = func(Input) (objects.Ref, string) { return objects.Ref{}, offlineNotDecided }
+	}
+	offlineMatrix[c.name] = offlineEntry{check: funcCheck{name: c.name}, branches: []offlineBranch{b}}
+	t.Cleanup(func() { delete(offlineMatrix, c.name) })
+}
+
 // A check that reads another check's output sees the rewritten output (design §7.1).
+// The dependent has a test-only entry: without a decide-now branch it would not run offline.
 func TestOfflineDependentSeesRewrittenOutput(t *testing.T) {
 	w := currentWorld(2, 1)
 	var seen []CheckOutput
@@ -245,6 +258,7 @@ func TestOfflineDependentSeesRewrittenOutput(t *testing.T) {
 		seen = append(seen, o)
 		return nil, CheckResult{Name: "dependent", OK: true}
 	}}
+	withEntry(t, dep, true)
 	live := Evaluate(w.input(t), []Check{controllerCheck{}, dep}, Runtime{})
 	if len(seen) != 1 || len(seen[0].Findings) != 1 || !has(live, CodeControllerNotReady, SeverityError, "") {
 		t.Fatalf("live: the dependent saw %+v; want the 005", seen)
@@ -254,8 +268,54 @@ func TestOfflineDependentSeesRewrittenOutput(t *testing.T) {
 	if len(seen) != 1 || len(seen[0].Findings) != 0 || seen[0].Result.OK || seen[0].Result.Unavailable != AvailNotCollected {
 		t.Fatalf("offline: the dependent saw %+v; want could not check", seen)
 	}
-	if d, _ := checkResult(off, "dependent"); d.OK || d.Error != offlineNoRule {
-		t.Errorf("a check without a matrix entry: %+v; want could not check", d)
+	if d, _ := checkResult(off, "dependent"); d.OK || d.Error != offlineNotDecided {
+		t.Errorf("the dependent: %+v; want could not check", d)
+	}
+}
+
+// Offline, a check with no decide-now branch, or no entry, is not run: an eligible
+// dependent reads its built could-not-check output, and roll-up counts it (design §6.4.4).
+func TestOfflineDisabledChecksDoNotRun(t *testing.T) {
+	w := currentWorld(1, 1)
+	var ran []string
+	body := func(name string) func(RunContext) ([]Finding, CheckResult) {
+		return func(RunContext) ([]Finding, CheckResult) {
+			ran = append(ran, name)
+			return nil, CheckResult{Name: name, OK: true}
+		}
+	}
+	disabled := funcCheck{name: "disabled", run: body("disabled")}
+	unlisted := funcCheck{name: "unlisted", run: body("unlisted")}
+	var seen []CheckOutput
+	dep := funcCheck{name: "dependent", inputs: InputSet{Checks: []string{"disabled", "unlisted"}}, run: func(ctx RunContext) ([]Finding, CheckResult) {
+		for _, n := range []string{"disabled", "unlisted"} {
+			o, _ := ctx.Output(n)
+			seen = append(seen, o)
+		}
+		return nil, CheckResult{Name: "dependent", OK: true}
+	}}
+	withEntry(t, disabled, false)
+	withEntry(t, dep, true)
+	r := Evaluate(offlineInput(t, w, true), []Check{disabled, unlisted, dep}, Runtime{})
+	if len(ran) != 0 {
+		t.Errorf("ran %v; want no disabled body run", ran)
+	}
+	want := []CheckOutput{
+		{Result: CheckResult{Name: "disabled", Required: true, CollectedAt: w.input(t).Now, Error: offlineNotDecided, Unavailable: AvailNotCollected}},
+		{Result: CheckResult{Name: "unlisted", Required: true, CollectedAt: w.input(t).Now, Error: offlineNoRule, Unavailable: AvailNotCollected}},
+	}
+	if !reflect.DeepEqual(seen, want) {
+		t.Errorf("the dependent saw %+v; want %+v", seen, want)
+	}
+	if r.State != StateUnknown {
+		t.Errorf("state %s; want unknown", r.State)
+	}
+	var branches []string
+	for _, b := range r.Offline.Branches {
+		branches = append(branches, b.Check+"/"+b.Branch+": "+b.Reason)
+	}
+	if want := []string{"disabled/test: " + offlineNotDecided, "unlisted/: " + offlineNoRule, "dependent/test: " + offlineNotDecided}; !slices.Equal(branches, want) {
+		t.Errorf("branches %v; want %v", branches, want)
 	}
 }
 

@@ -481,11 +481,12 @@ func TestBuiltCoverageCases(t *testing.T) {
 		return func(item map[string]any) { edit(item["scope"].(map[string]any)) }
 	}
 
+	// Changed in B.1: a cut WorkloadNamespaces leaves the lists of the namespaces it lists complete (design §5.3).
 	t.Run("omitted workload namespace", func(t *testing.T) {
 		c := read(t, rebuild(t, clean, nil, scope(func(s map[string]any) { s["workloadNamespacesOmitted"] = 1 })))
 		for _, id := range lists {
-			if st := c.state(id); st != offline.NotCollected {
-				t.Errorf("%s: %q; want not collected", id, st)
+			if st := c.state(id); !strings.HasSuffix(id, "namespace.yaml") && st != offline.Complete {
+				t.Errorf("%s: %q; want complete", id, st)
 			}
 		}
 	})
@@ -501,8 +502,9 @@ func TestBuiltCoverageCases(t *testing.T) {
 	t.Run("all workload namespaces, manifest not whole", func(t *testing.T) {
 		c := read(t, rebuild(t, clean, nil, scope(func(s map[string]any) { delete(s, "workloadNamespaces") }),
 			func(item map[string]any) { item["finalization"] = "interrupted" }))
-		if st := c.state(workloadCopy); st != offline.NotCollected {
-			t.Errorf("%s: %q; want not collected", workloadCopy, st)
+		// Changed in B.1: the unfinished writer is a rejection, so assembly, not frombundle, leaves the list not complete.
+		if !c.noted(workloadCopy, "not complete") {
+			t.Errorf("%s: coverage %+v; want not complete after assembly", workloadCopy, c.r.Coverage)
 		}
 	})
 	t.Run("unlisted resource member", func(t *testing.T) {

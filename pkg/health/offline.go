@@ -161,13 +161,41 @@ func currentStatus(in Input) bool {
 	return d.Generation > 0 && d.Status.ObservedGeneration == d.Generation
 }
 
+// offlineLookup is c's matrix entry. A check that only shares a built-in's name,
+// with another concrete type, has none.
+func offlineLookup(c Check) (offlineEntry, bool) {
+	e, ok := offlineMatrix[c.Name()]
+	if !ok || reflect.TypeOf(c) != reflect.TypeOf(e.check) || c.Name() != e.check.Name() {
+		return offlineEntry{}, false
+	}
+	return e, true
+}
+
+// offlineDisabled builds c's result without running it when no branch of its entry
+// decides now, or it has no entry (design §6.4.4); ok is false when c must run.
+func offlineDisabled(c Check, in Input, rep *OfflineReport) (CheckResult, bool) {
+	e, ok := offlineLookup(c)
+	if ok && slices.ContainsFunc(e.branches, func(b offlineBranch) bool { return b.decide != nil }) {
+		return CheckResult{}, false
+	}
+	why := offlineNoRule
+	if !ok {
+		rep.Branches = append(rep.Branches, OfflineBranch{Check: c.Name(), Reason: why})
+	}
+	for _, b := range e.branches {
+		why = offlineNotDecided
+		rep.Branches = append(rep.Branches, OfflineBranch{Check: c.Name(), Branch: b.name, Codes: slices.Clone(b.codes), Reason: why})
+	}
+	return couldNotCheck(c, CheckResult{Required: true}, in, why), true
+}
+
 // offlineRewrite keeps only the findings and OK result of c's decide-now branches
 // whose prerequisites hold; the rest could not check (design §7.1). A decided
 // branch with a finding it cannot attribute to its assessed key is withdrawn.
 // It records each branch's outcome and assessed keys in rep.
 func offlineRewrite(c Check, in Input, fs []Finding, cr CheckResult, rep *OfflineReport) ([]Finding, CheckResult) {
-	e, ok := offlineMatrix[c.Name()]
-	if !ok || reflect.TypeOf(c) != reflect.TypeOf(e.check) || c.Name() != e.check.Name() {
+	e, ok := offlineLookup(c)
+	if !ok {
 		rep.Branches = append(rep.Branches, OfflineBranch{Check: c.Name(), Reason: offlineNoRule})
 		return nil, couldNotCheck(c, cr, in, offlineNoRule)
 	}

@@ -50,8 +50,8 @@ type assembly struct {
 	lists map[string]*listState
 	// kept is the one copy of each object that every later step reads (design §5.4).
 	kept map[objects.Ref]observed
-	// gap is the first observation that was dropped as unusable; "" for none (design §6.2 rule 4).
-	gap string
+	// rejections are the input's and assembly's own, in that order (design §6.4.1).
+	rejections []Rejection
 }
 
 // observed is one observation with its list, nil for an independent read or an unknown list ID.
@@ -71,37 +71,38 @@ func (l *listState) covers(gk objects.GroupKind, ns string) bool {
 	return l != nil && l.complete && l.Kind == gk && (l.Namespace == "" || l.Namespace == ns)
 }
 
-// assemble builds one snapshot from in's observations: duplicates merged,
+// assemble builds one snapshot from in's screened observations: duplicates merged,
 // conflicts marked, complete populations kept closed, Pods and Deployments
-// selected as the cache watches them (design §5.4).
+// selected as the cache watches them (design §5.4). Every rejection, in's and
+// assembly's own, sets coverage, list completeness and UID claims (design §6.4.1).
 func assemble(in Input, served []kinds.Served, unknown map[objects.GroupKind]bool, podSel, depSel, proxySel []labels.Selector) (*assembly, error) {
 	a := &assembly{controllers: map[types.UID]install.Captured{}, conflicted: map[objects.Ref]bool{}, lists: map[string]*listState{}}
 	lists := a.lists
 	for _, l := range in.Lists {
-		if _, dup := lists[l.ID]; dup || l.ID == "" {
-			a.notes = append(a.notes, CoverageNote{Input: "list " + l.ID, Reason: "list ID empty or repeated"})
-			lists[l.ID] = &listState{List: l} // a repeated ID proves nothing
-			continue
+		_, dup := lists[l.ID]
+		lists[l.ID] = &listState{List: l, complete: l.State == Complete && !dup}
+	}
+	a.rejections = slices.Concat(in.Rejections, membership(in))
+	dropped := map[types.UID]bool{} // UIDs a rejection claims
+	for _, r := range a.rejections {
+		a.notes = append(a.notes, CoverageNote{Input: r.Source, Reason: r.Reason})
+		for _, id := range r.Lists {
+			if l := lists[id]; l != nil {
+				l.complete = false
+			}
 		}
-		lists[l.ID] = &listState{List: l, complete: l.State == Complete}
+		for _, uid := range r.UIDs {
+			dropped[uid] = true
+		}
+	}
+	for _, l := range lists {
+		if l.complete && slices.ContainsFunc(a.rejections, func(r Rejection) bool { return r.touches(listDomain(l.List)) }) {
+			l.complete = false
+		}
 	}
 	byRef := map[objects.Ref][]observed{}
 	var order []objects.Ref
-	dropped := map[types.UID]bool{} // UIDs of observations dropped as unusable
 	for _, o := range in.Observations {
-		if o.Object == nil || o.Object.GetKind() == "" || o.Object.GetName() == "" {
-			if uid := rawUID(o.Object); uid != "" {
-				dropped[uid] = true
-			}
-			if a.gap == "" {
-				a.gap = "observation " + cmp.Or(o.Source, "without a source") + " could not be read"
-			}
-			a.notes = append(a.notes, CoverageNote{Input: o.Source, Reason: "observation without a kind or name"})
-			if l := lists[o.List]; l != nil {
-				l.complete = false // a dropped member leaves the list not whole
-			}
-			continue
-		}
 		r := objects.RefOf(o.Object)
 		if _, seen := byRef[r]; !seen {
 			order = append(order, r)
@@ -133,7 +134,8 @@ func assemble(in Input, served []kinds.Served, unknown map[objects.GroupKind]boo
 		}
 	}
 	// A list with a conflicted member no longer proves its population (review r2 #2).
-	for r := range a.conflicted {
+	for _, r := range slices.SortedFunc(maps.Keys(a.conflicted), objects.Ref.Compare) {
+		a.notes = append(a.notes, CoverageNote{Input: r.Kind + " " + r.String(), Reason: "conflicted: copies disagree, a UID is claimed twice or by a rejection, or a complete list misses it"})
 		for _, o := range byRef[r] {
 			if o.list != nil {
 				o.list.complete = false
@@ -184,25 +186,6 @@ func sameObject(x, y *unstructured.Unstructured) bool {
 	bx, ex := json.Marshal(x.Object)
 	by, ey := json.Marshal(y.Object)
 	return ex == nil && ey == nil && bytes.Equal(bx, by)
-}
-
-// normalize returns in with every observation as Kubernetes would read it back from
-// JSON: integers as int64, JSON types only (design §10). in is not changed. An
-// observation that does not round-trip keeps only its raw string UID, so assembly drops it.
-func normalize(in Input) Input {
-	in.Observations = slices.Clone(in.Observations)
-	for i, o := range in.Observations {
-		if u := normalized(o.Object); u != nil {
-			in.Observations[i].Object = u
-			continue
-		}
-		if uid := rawUID(o.Object); uid != "" {
-			in.Observations[i].Object = &unstructured.Unstructured{Object: map[string]any{"metadata": map[string]any{"uid": string(uid)}}}
-		} else {
-			in.Observations[i].Object = nil
-		}
-	}
-	return in
 }
 
 // normalized is u read back from its JSON encoding; nil when u does not round-trip
@@ -414,18 +397,12 @@ func keep(obs []observed) observed {
 // qualifies and has no conflict (design §6.2), recording that exact copy as the
 // captured one the health guard compares the install's Deployment against.
 func (a *assembly) identify(in Input) {
-	// Design §6.2 rule 4, the clean-capture gate, on the final state: any dropped
-	// observation or conflicted object anywhere identifies no Deployment at all.
-	gap := a.gap
-	if gap == "" && len(a.conflicted) > 0 {
-		gap = "conflicted: " + slices.SortedFunc(maps.Keys(a.conflicted), objects.Ref.Compare)[0].String()
-	}
-	if gap != "" {
-		a.notes = append(a.notes, CoverageNote{Input: "capture", Reason: "not clean, so no controller Deployment is identified: " + gap})
-		return
-	}
 	for _, s := range in.Installs {
 		r := objects.Ref{Group: deploymentKind.Group, Kind: deploymentKind.Kind, Namespace: s.Namespace, Name: s.Deployment}
+		if why := a.blocked(s.Namespace); why != "" {
+			a.notes = append(a.notes, CoverageNote{Input: "install " + s.Namespace + "." + s.Deployment, Reason: "controller Deployment not identified: " + why})
+			continue
+		}
 		k, ok := a.kept[r]
 		if !ok {
 			continue
@@ -438,6 +415,21 @@ func (a *assembly) identify(in Input) {
 			a.controllers[d.UID] = install.NewCaptured(&d)
 		}
 	}
+}
+
+// blocked is the first item in the controller evidence domain of namespace ns (design
+// §6.4.3): a rejection that touches Deployment in ns, else a conflicted Deployment in ns.
+func (a *assembly) blocked(ns string) string {
+	d := Domain{Kind: deploymentKind, Namespace: ns}
+	if i := slices.IndexFunc(a.rejections, func(r Rejection) bool { return r.touches(d) }); i >= 0 {
+		return a.rejections[i].Source + ": " + a.rejections[i].Reason
+	}
+	for _, r := range slices.SortedFunc(maps.Keys(a.conflicted), objects.Ref.Compare) {
+		if r.Group == deploymentKind.Group && r.Kind == deploymentKind.Kind && r.Namespace == ns {
+			return "conflicted " + r.String()
+		}
+	}
+	return ""
 }
 
 // snapshot turns the kept objects into a cache.Snapshot in offline mode. A
@@ -512,8 +504,10 @@ func (a *assembly) snapshot(in Input, kept []*unstructured.Unstructured, byRef m
 			}
 		}
 		if err != nil {
+			if !a.conflicted[r] { // one coverage note per conflicted object
+				a.notes = append(a.notes, CoverageNote{Input: r.Kind + " " + r.String(), Reason: "object does not decode as its kind"})
+			}
 			a.conflicted[r] = true
-			a.notes = append(a.notes, CoverageNote{Input: r.Kind + " " + r.String(), Reason: "object does not decode as its kind"})
 			for _, o := range byRef[r] {
 				if o.list != nil {
 					o.list.complete = false // a dropped member leaves the list not whole
