@@ -21,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	utiljson "k8s.io/apimachinery/pkg/util/json"
 
+	"github.com/DuncanDoyle/snellius/internal/rawkind"
 	"github.com/DuncanDoyle/snellius/pkg/cache"
 	"github.com/DuncanDoyle/snellius/pkg/objects"
 	"github.com/DuncanDoyle/snellius/pkg/offline"
@@ -361,30 +362,37 @@ type pathInfo struct {
 	noObject bool
 	domains  []offline.Domain
 	uids     []types.UID
+	// scan reads the domains and UIDs on the first rejection; nil once done.
+	scan func()
 }
 
-// info computes p's pathInfo at place pl (design §6.4.1).
-func (r *reader) info(p string, pl place) pathInfo {
-	info := pathInfo{source: p, records: r.b.Records(p), list: pl.member}
-	if info.noObject = noObject(info.records); info.noObject {
-		return info
-	}
-	raw, parsed := committedRaw(r.b, p)
-	if pl.known {
-		cluster := !slices.ContainsFunc(pl.domains, func(d offline.Domain) bool { return !d.Cluster })
-		info.domains = slices.Clone(pl.domains)
-		if parsed {
-			info.domains = append(info.domains, contentDomains(raw, cluster)...)
+// info returns p's pathInfo at place pl (design §6.4.1). The committed bytes are scanned
+// only when the path has a rejection, so a clean member is decoded once, by its reader.
+func (r *reader) info(p string, pl place) *pathInfo {
+	info := &pathInfo{source: p, records: r.b.Records(p), list: pl.member}
+	info.noObject = noObject(info.records)
+	info.scan = func() {
+		raw, parsed := committedRaw(r.b, p)
+		if pl.known {
+			cluster := !slices.ContainsFunc(pl.domains, func(d offline.Domain) bool { return !d.Cluster })
+			info.domains = slices.Clone(pl.domains)
+			if parsed {
+				info.domains = append(info.domains, contentDomains(raw, cluster)...)
+			}
 		}
-	}
-	if parsed {
-		info.uids = rawUIDs(raw)
+		if parsed {
+			info.uids = rawUIDs(raw)
+		}
 	}
 	return info
 }
 
 // rejection is one rejection of the path, with the shared domains, list and UIDs.
-func (info pathInfo) rejection(why string) offline.Rejection {
+func (info *pathInfo) rejection(why string) offline.Rejection {
+	if info.scan != nil && !info.noObject {
+		info.scan()
+	}
+	info.scan = nil
 	rej := offline.Rejection{Source: info.source, Reason: why, NoObject: info.noObject,
 		Domains: slices.Clone(info.domains), UIDs: slices.Clone(info.uids)}
 	if info.list != "" {
@@ -425,27 +433,26 @@ func rawObjects(raw any) []map[string]any {
 func contentDomains(raw any, cluster bool) []offline.Domain {
 	var out []offline.Domain
 	for _, o := range rawObjects(raw) {
-		meta, _ := o["metadata"].(map[string]any)
-		rawNS, present := meta["namespace"]
-		ns, _ := rawNS.(string)
-		// An absent namespace on a cluster-scoped place is cluster; an unreadable one is any.
-		d := offline.Domain{Namespace: ns, Cluster: !present && cluster}
-		d.Kind = rawGroupKind(o["apiVersion"], o["kind"])
+		if o == nil { // not an object: nothing can be read
+			out = append(out, offline.Domain{})
+			continue
+		}
+		d := offline.Domain{Kind: rawkind.GroupKind(o["apiVersion"], o["kind"])}
+		// An absent namespace on a cluster-scoped place is cluster; an unreadable one is any,
+		// including one under metadata that is not a map.
+		rawMeta, hasMeta := o["metadata"]
+		meta, metaOK := rawMeta.(map[string]any)
+		rawNS, hasNS := meta["namespace"]
+		switch ns, nsOK := rawNS.(string); {
+		case hasMeta && !metaOK:
+		case hasNS && nsOK:
+			d.Namespace = ns
+		case !hasNS:
+			d.Cluster = cluster
+		}
 		out = append(out, d)
 	}
 	return out
-}
-
-// rawGroupKind is the group and kind of raw apiVersion and kind values. Either one missing,
-// empty, not a string or unparseable is any kind: never the core group (design §6.4.1).
-func rawGroupKind(apiVersion, kind any) objects.GroupKind {
-	av, _ := apiVersion.(string)
-	k, _ := kind.(string)
-	gv, err := schema.ParseGroupVersion(av)
-	if av == "" || k == "" || err != nil || gv.Version == "" {
-		return objects.GroupKind{}
-	}
-	return objects.GroupKind{Group: gv.Group, Kind: k}
 }
 
 // rawUIDs are the string metadata.uid values of raw's top-level object and every item (design §5.4).

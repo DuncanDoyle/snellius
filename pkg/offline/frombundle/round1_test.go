@@ -83,7 +83,7 @@ func TestRetryUIDsAndUncommittedTypedRecords(t *testing.T) {
 	_, r = outcomes(t, rebuild(t, clean, nil, appendRecord(typedOK), appendRecord(typedOK)))
 	n := 0
 	for _, c := range r.Coverage {
-		if c.Input == routeList+"/default/example.yaml" && strings.HasPrefix(c.Reason, "ok:") {
+		if c.Input == routeList+"/default/example.yaml" { // every rejection of the path, not only the record ones
 			n++
 		}
 	}
@@ -124,8 +124,15 @@ func TestPlaceTableDomains(t *testing.T) {
 		want    offline.DiffClass
 	}{
 		{"unlisted HTTPRoute member", addMember(t, clean, routeList+"/default/extra.yaml", route), offline.ClearedOffline},
-		{"unknown workloads file", withMember(t, clean, "workloads/kgateway-system/configmaps.yaml", "object", []byte("kind: List\nitems: []\n")), offline.UndecidedOffline},
+		// In another namespace than the controller's, so only the anywhere domain blocks it.
+		{"unknown workloads file", withMember(t, clean, "workloads/default/configmaps.yaml", "object", []byte("kind: List\nitems: []\n")), offline.UndecidedOffline},
 		{"Deployments LIST error in another source namespace", rebuild(t, clean, nil, appendRecord(other)), offline.ClearedOffline},
+		// Round 2: content under a cluster-scoped place. Malformed metadata, or a kind with no
+		// apiVersion, cannot be read as cluster scope or as the core group.
+		{"Deployment with malformed metadata under install/_cluster", withMember(t, clean, "install/_cluster/x.yaml", "object",
+			[]byte("apiVersion: apps/v1\nkind: Deployment\nmetadata: oops\n")), offline.UndecidedOffline},
+		{"Deployment with no apiVersion under install/_cluster", withMember(t, clean, "install/_cluster/x.yaml", "object",
+			[]byte("kind: Deployment\nmetadata:\n  name: x\n  namespace: kgateway-system\n")), offline.UndecidedOffline},
 	} {
 		if got, r := outcomes(t, c.archive); !slices.Equal(got, two(c.want)) {
 			t.Errorf("%s: recorded 005 and 021 %v; want %s (coverage %+v)", c.name, got, c.want, r.Coverage)

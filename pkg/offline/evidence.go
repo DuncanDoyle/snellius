@@ -5,8 +5,8 @@ import (
 	"slices"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 
+	"github.com/DuncanDoyle/snellius/internal/rawkind"
 	"github.com/DuncanDoyle/snellius/pkg/objects"
 )
 
@@ -57,19 +57,7 @@ func rawDomain(u *unstructured.Unstructured) Domain {
 	}
 	meta, _ := u.Object["metadata"].(map[string]any)
 	ns, _ := meta["namespace"].(string)
-	return Domain{Kind: rawGroupKind(u.Object["apiVersion"], u.Object["kind"]), Namespace: ns}
-}
-
-// rawGroupKind is the group and kind of raw apiVersion and kind values. Either one missing,
-// empty, not a string or unparseable is any kind: never the core group (design §6.4.1).
-func rawGroupKind(apiVersion, kind any) objects.GroupKind {
-	av, _ := apiVersion.(string)
-	k, _ := kind.(string)
-	gv, err := schema.ParseGroupVersion(av)
-	if av == "" || k == "" || err != nil || gv.Version == "" {
-		return objects.GroupKind{}
-	}
-	return objects.GroupKind{Group: gv.Group, Kind: k}
+	return Domain{Kind: rawkind.GroupKind(u.Object["apiVersion"], u.Object["kind"]), Namespace: ns}
 }
 
 // objectDomain is a usable object's own kind and namespace.
