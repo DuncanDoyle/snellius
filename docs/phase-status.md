@@ -29,7 +29,7 @@ Status: design r8 and plan approved by the owner 2026-12-04 (option A; D-150 …
 - Later minors: offline promotions by their writer-field dependencies (024 and proxy 021 with kgwbundle v0.3.0; 023 and 004 also need field 3; then the status checks) after the design §11 writer fields (kgwctl#24; design §7.3)
 - [ ] Q7 (P3 correctness, deferred from step 3 review) the matrix test checks a hand-written table; checks should declare their codes, with a test that findings stay inside them — src: reviews/step3-codex.md r2 P3s
 - [x] Q9a phase review (reviews/phase-codex.md): keep 005 and controller 021; three P1s and the gate design go to planned sub-phase B.1 (D-160, proposed)
-- [ ] B.1 structured evidence for the controller decisions (phase-B.1-brief.md) ← waits for owner approval of D-160
+- [ ] B.1 structured evidence for the controller decisions (phase-B.1-brief.md; D-160 approved 2026-12-05) ← CURRENT
 - [ ] Q9 close, release gate, tag `v0.10.0`, program E16 update, kgwctl notice
 
 ### Exit gates

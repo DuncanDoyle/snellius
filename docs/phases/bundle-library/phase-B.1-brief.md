@@ -1,6 +1,6 @@
 # Sub-phase B.1 — Structured evidence for the controller decisions
 
-Kind: planned (accepted architecture findings from the phase review; needs D-160 and owner approval before any code)
+Kind: planned (accepted architecture findings from the phase review; D-160 approved by the owner 2026-12-05)
 Base: the top of the step stack, `5f49716` (PR #88)
 Issues: phase review findings 1–5 and 7 (`reviews/phase-codex.md`) | Plan steps: replaces the clean-capture gate of Q8 (D-159 item 6)
 
