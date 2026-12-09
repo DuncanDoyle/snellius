@@ -80,15 +80,19 @@ func belongs(u *unstructured.Unstructured, l List) bool {
 }
 
 // screen returns in with every observation as Kubernetes would read it back (design
-// §10). An observation with no object, kind or name, or that does not round-trip,
-// becomes a rejection with its raw UID and domain. in is not changed.
+// §10). An observation with no object, kind or name, an unreadable apiVersion (a
+// Deployment needs apps/v1), or that does not round-trip, becomes a rejection with its raw UID and domain. in is not changed.
 func screen(in Input) Input {
 	obs := in.Observations
 	in.Observations = make([]Observation, 0, len(obs))
 	in.Rejections = slices.Clone(in.Rejections)
 	for _, o := range obs {
 		why := "observation without a kind or name"
-		if o.Object != nil && o.Object.GetKind() != "" && o.Object.GetName() != "" {
+		switch {
+		case o.Object == nil || o.Object.GetKind() == "" || o.Object.GetName() == "":
+		case !rawkind.Readable(o.Object.Object["apiVersion"], o.Object.Object["kind"]):
+			why = "observation without a readable or served apiVersion"
+		default:
 			if u := normalized(o.Object); u != nil {
 				o.Object = u
 				in.Observations = append(in.Observations, o)

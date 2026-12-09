@@ -29,3 +29,24 @@ func TestGroupKind(t *testing.T) {
 		}
 	}
 }
+
+// A Deployment is readable only as apps/v1; other kinds need any readable apiVersion.
+func TestReadable(t *testing.T) {
+	for _, c := range []struct {
+		av, kind any
+		want     bool
+	}{
+		{"apps/v1", "Deployment", true},
+		{"apps/", "Deployment", false},
+		{"apps/v2", "Deployment", false},
+		{"apps/v1beta2", "Deployment", false},
+		{"v1", "Deployment", true}, // core Deployment is another kind, not apps/Deployment
+		{"v1", "Pod", true},
+		{"", "Pod", false},
+		{"apps/v1", nil, false},
+	} {
+		if got := Readable(c.av, c.kind); got != c.want {
+			t.Errorf("%v %v: %v; want %v", c.av, c.kind, got, c.want)
+		}
+	}
+}

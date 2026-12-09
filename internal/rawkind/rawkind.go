@@ -20,3 +20,13 @@ func GroupKind(apiVersion, kind any) objects.GroupKind {
 	}
 	return objects.GroupKind{Group: gv.Group, Kind: k}
 }
+
+// deployment is the kind whose served version Readable checks: offline evidence decides on it.
+var deployment = objects.GroupKind{Group: "apps", Kind: "Deployment"}
+
+// Readable reports whether apiVersion and kind name a group, version and kind, and a
+// Deployment names apps/v1, the only version a cluster serves for it.
+func Readable(apiVersion, kind any) bool {
+	gk := GroupKind(apiVersion, kind)
+	return gk != (objects.GroupKind{}) && (gk != deployment || apiVersion == "apps/v1")
+}

@@ -137,6 +137,24 @@ func TestUnreadableGroupIsAnyKind(t *testing.T) {
 	wantClasses(t, "kind without apiVersion", got, map[string][]DiffClass{"a": undecided})
 }
 
+// Gate review P1: a ready controller whose only change is an apiVersion that is not apps/v1
+// is not evidence, alone or beside a clean read, so 005 and 021 stay undecided.
+func TestDeploymentAPIVersionMustBeServed(t *testing.T) {
+	for _, av := range []string{"apps/", "apps/v2", "", "v1"} {
+		bad := toU(t, ctrlIn("a"))
+		bad.Object["apiVersion"] = av
+		for name, obs := range map[string][]Observation{
+			"alone":            {{Object: bad, Source: "get a"}},
+			"beside clean get": {{Object: toU(t, ctrlIn("a")), Source: "get a"}, {Object: bad, Source: "get bad"}},
+		} {
+			in := installsIn("a")
+			in.Observations = obs
+			got, _ := classesIn(t, in, "a")
+			wantClasses(t, "apiVersion "+av+" "+name, got, map[string][]DiffClass{"a": undecided})
+		}
+	}
+}
+
 // A Deployment conflict in another namespace leaves the install decided (design §6.4.3).
 func TestConflictElsewhereStaysLocal(t *testing.T) {
 	in := installsIn("a")

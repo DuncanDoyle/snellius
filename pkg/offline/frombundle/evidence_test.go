@@ -142,6 +142,22 @@ func TestEvidenceModelBundleCases(t *testing.T) {
 	}
 }
 
+// Gate review P1: a ready controller whose only change is apiVersion apps/ is not evidence
+// on the workload or install path, so it never clears 005 and 021.
+func TestPartialAPIVersionIsNotEvidence(t *testing.T) {
+	clean := fixture(t, "writer/clean.tar.gz")
+	partial := replace(`apiVersion: apps/v1`, "apiVersion: apps/")
+	failedGet := appendRecord(map[string]any{"path": installCopy, "status": "failed", "reason": "get failed"})
+	for name, archive := range map[string][]byte{
+		"both copies":        rebuild(t, clean, both(partial)),
+		"workload copy only": rebuild(t, without(t, clean, installCopy), map[string]func(string) string{workloadCopy: partial}, failedGet),
+	} {
+		if got, r := outcomes(t, archive); !slices.Equal(got, two(offline.UndecidedOffline)) {
+			t.Errorf("%s: recorded 005 and 021 %v; want undecided (coverage %+v)", name, got, r.Coverage)
+		}
+	}
+}
+
 // The failed LIST case above, writer-shaped, beside the ready install copy: its list reads
 // failed, and the LIST rejection blocks even with a committed retry.
 func TestFailedDeploymentsListIsWriterShaped(t *testing.T) {
