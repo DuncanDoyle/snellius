@@ -634,7 +634,7 @@ The UI, API and chart do not change. The binary carries the #79 cache fix below.
 - **Synced and Access agree (#79).** A snapshot reads each informer's state once per walk. `Synced` is true only when no required kind is still loading in that same snapshot.
 - **`cache.Access.NotCollected`.** A new field, set only offline. Positional literals such as `cache.Access{true, "", false}` no longer compile; literals with field names still do.
 - **Moved `cache` types.** `cache.Access`, `CRDMeta`, `EventFact`, `Fingerprint`, `KindPrint`, `ServiceFact`, `ServicePort`, `SlicePort` and `SliceFact` are now aliases of types in an internal package. Their fields do not change, except the new `Access.NotCollected`. Unkeyed literals of them draw a `go vet` warning, so write field names.
-- **Other new fields.** `engine.Config.Offline`, `health.Input.Offline`, `health.Report.Offline` and `health.Finding.Compare` break positional literals of those structs. Literals with field names still compile.
+- **Other new fields.** `engine.Config.Offline`, `health.Input.Offline` and `health.Report.Offline` break positional literals of those structs; literals with field names still compile. `health.Finding` also gains `Compare`.
 - **Wiring.** `install.Captured` and the other names in [design §4.3](docs/phases/bundle-library/design.md#43-wiring-not-contract) are exported for the offline run only. They are not part of the contract and can change in any release.
 
 ### v0.9.2
