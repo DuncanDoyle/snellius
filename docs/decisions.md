@@ -1996,7 +1996,7 @@ Measured on the reference machine, 5 runs per world:
 **Consequences:** kgwctl 4c.4's acceptance cases for 004, 023 and 024, its skew case, and parity on those codes cannot pass on `v0.10.0`. kgwctl amends its acceptance or waits for the promotion minors. Promoting a branch is additive; narrowing what decides is a decision entry.
 
 ## D-158 — `v0.10.0` claims completeness only for the inputs its decisions read (2026-12-04, bundle library step 4)
-**Status:** accepted by the parent during implementation, owner to confirm; narrows design §5.3 and §13.1, in the same direction as D-157.
+**Status:** accepted by the parent during implementation; owner approval relayed by the program session on 2026-12-09, to be confirmed by the owner directly at the release gate. Narrows design §5.3 and §13.1, in the same direction as D-157.
 
 **Context:** Two Codex rounds on step 4 (`phases/bundle-library/reviews/step4-codex.md`) found five, then three, P1s in the completeness rules for resource kinds (`resources/`) and the proxy inventory: namespace-list denials at the exact list path, scope taken from another version of the kind, aggregated exclusions, duplicate replica rows. Each fix exposed another case. No `v0.10.0` decision reads these populations: KGWUI-005 and the controller case of 021 read the controller Deployment from `install/` and `workloads/` (design §6.2).
 
@@ -2007,7 +2007,7 @@ Measured on the reference machine, 5 runs per world:
 **Consequences:** kgwctl's coverage view shows Gateway API resources as observed but not complete on every `v0.10.0` bundle. Format 0 bundles keep no resource observations, because nothing proves their versions. Step 4 shrinks: the removed completeness code is not shipped.
 
 ## D-159 — Offline threat model: buggy or partial writer output, not a hostile bundle (2026-12-04, bundle library step 5 and Q8)
-**Status:** accepted by the parent during implementation, owner to confirm.
+**Status:** accepted by the parent during implementation; owner approval relayed by the program session on 2026-12-09, to be confirmed by the owner directly at the release gate. Item 6 is superseded by D-160.
 
 **Context:** Step 5's seven Codex rounds and the Q8 review kept finding inputs that could clear a recorded finding, each crafted by hand: `-0.0` against `0`, a fractional `json.Number`, an `int32` overflow, an `items` array inside a single object, `.nan`. A bundle is one archive. It also holds the check report that the recorded findings come from, so whoever can craft its objects can also delete a recorded finding. No offline rule can protect a comparison against the author of the bundle.
 

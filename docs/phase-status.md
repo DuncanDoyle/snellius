@@ -20,26 +20,26 @@ Status: design r8 and plan approved by the owner 2026-12-04 (option A; D-150 …
 - [x] Q0 owner decision (2026-12-04): option A, `v0.10.0` with Phase 9 as `v0.11.0`, the §11 request filed as kgwctl#24, equality without facts; design r8 and plan approved
 - [x] Q1 (step 1) snellius#79: `walk` observes each informer's access once (D-156) — PR #82 (stacked into the phase branch), reviews/step1-codex.md
 - [x] Q2 (step 2) transforms to `internal/cachefacts`; `Access.NotCollected`, `ModeOffline`, `AvailNotCollected` — PR #83, stacked on #82, reviews/step2-codex.md; also a shared plain-object Pod and Deployment selection rule (review #2)
-- [x] Q3 (step 3) vertical slice with KGWUI-005, including the `install/` against `workloads/` conflict rule — PR #84, stacked on #83, reviews/step3-codex.md (three P1s fixed). About 2,700 lines of Go against ~750 planned: owner approval pending (review #8)
-- [x] Q4 (step 4) `frombundle` coverage only: every conformance fixture plus built cases; also coverage tests for the step-4 pieces step 3 brought forward — PR #85, stacked on #84, reviews/step4-codex.md; D-158 narrowed resource, proxy and CRD completeness (owner to confirm). About 1,370 lines of Go against ~700 planned: owner approval pending
+- [x] Q3 (step 3) vertical slice with KGWUI-005, including the `install/` against `workloads/` conflict rule — PR #84, stacked on #83, reviews/step3-codex.md (three P1s fixed). About 2,700 lines of Go against ~750 planned: owner approval relayed 2026-12-09, to be confirmed at the release gate (review #8)
+- [x] Q4 (step 4) `frombundle` coverage only: every conformance fixture plus built cases; also coverage tests for the step-4 pieces step 3 brought forward — PR #85, stacked on #84, reviews/step4-codex.md; D-158 narrowed resource, proxy and CRD completeness (owner to confirm). About 1,370 lines of Go against ~700 planned: owner approval relayed 2026-12-09, to be confirmed at the release gate
 - [x] Q5 (step 5) KGWUI-021 controller case; proxy case could not check; tag both 021 branches (controller and proxy) with their producing branch (step 3 re-review r2-3) — PR #86, stacked on #85, reviews/step5-codex.md (six fix rounds)
 - [x] Q8a (P1 correctness, from step 5 re-review 6) plain input: a fractional `json.Number` survives one normalization pass; evidence must come from the qualifying observation itself — src: reviews/step5-codex.md r6-1 — PR #87
 - [x] Q8b (P1 correctness, from step 5 re-review 6) a bundle list that fails to re-encode (`.nan`) loses its UID claims before assembly; also ask kgwbundle to reject NaN — src: reviews/step5-codex.md r6-2 — PR #87; with D-159 (threat model, two rules, clean-capture gate; owner to confirm) after ten review rounds
 - [x] Q6 (step 6) remaining tests; README offline example, findings and documentation notes — PR #88, reviews/step6-codex.md
 - Later minors: offline promotions by their writer-field dependencies (024 and proxy 021 with kgwbundle v0.3.0; 023 and 004 also need field 3; then the status checks) after the design §11 writer fields (kgwctl#24; design §7.3)
-- [ ] Q7 (P3 correctness, deferred from step 3 review) the matrix test checks a hand-written table; checks should declare their codes, with a test that findings stay inside them — src: reviews/step3-codex.md r2 P3s
+- [x] Q7 deferred to the first promotion minor (carry-over) — (P3 correctness, from step 3 review) the matrix test checks a hand-written table; checks should declare their codes, with a test that findings stay inside them — src: reviews/step3-codex.md r2 P3s
 - [x] Q9a phase review (reviews/phase-codex.md): keep 005 and controller 021; three P1s and the gate design go to planned sub-phase B.1 (D-160, proposed)
 - [x] B.1 structured evidence for the controller decisions — PR #89; reviews/B.1-design-codex.md (6 rounds), reviews/B.1-codex.md (3 rounds); phase-B.1-complete.md
-- [ ] Q10 (P3, from B.1 re-check 2) a regression test that the per-path rejection scan stays lazy — src: reviews/B.1-codex.md
+- [x] Q10 deferred to the first promotion minor (carry-over) — (P3, from B.1 re-check 2) a regression test that the per-path rejection scan stays lazy — src: reviews/B.1-codex.md
 - [ ] Q9 close, release gate ← CURRENT (after the owner merges the stack), tag `v0.10.0`, program E16 update, kgwctl notice
 
 ### Exit gates
-- [ ] tests/vet pass (observed)
-- [ ] all queue items done or deferred
-- [ ] design+plan cross-model review + triage: docs/phases/bundle-library/reviews/design-<reviewer>.md
-- [ ] phase cross-model review + triage: docs/phases/bundle-library/reviews/phase-<reviewer>.md
-- [ ] decisions.md / design / plan in sync with code
-- [ ] bundle-library-complete.md written, roadmap updated, tracked items closed (snellius#79, a comment on snellius#74)
+- [x] tests/vet pass (observed 2026-12-09 on the candidate; CI on PR #80)
+- [x] all queue items done or deferred (Q7, Q10 deferred)
+- [x] design+plan cross-model review + triage: reviews/design-codex*.md (r1–r8), reviews/B.1-design-codex.md
+- [x] phase cross-model review + triage: reviews/phase-codex.md; findings fixed in B.1 (reviews/B.1-codex.md)
+- [x] decisions.md / design / plan in sync with code (D-150 … D-160; design §6.4)
+- [ ] bundle-library-complete.md written and roadmap updated (done 2026-12-09); snellius#79 closed and a comment on snellius#74 after the tag (no issue posts before the release)
 
 ## Sub-phase
 none

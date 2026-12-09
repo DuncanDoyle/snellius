@@ -153,7 +153,7 @@ Rescoped 2026-11-22 (D-121): declared policy visibility. Snellius never resolves
 **Design question:** route precedence is defined by the Gateway API spec, so evaluating it over accepted routes is "speaking Gateway API". kgateway-specific behaviour (delegation, rule replacement) is the risk. The design decides whether the controller's xDS snapshot is used as a cross-check.
 
 ### Bundle mode (E16)
-**Status:** library minor in implementation (design and plan approved 2026-12-04); offline promotions wait on kgwctl#24; UI not started
+**Status:** library minor complete, release candidate in the gate (PR #80, `v0.10.0`); offline promotions wait on kgwctl#24; UI not started
 **Docs:** `docs/phases/bundle-library/` (library minor)
 
 Show one kgwctl support bundle in an environment with no access to the cluster (snellius#74). Owner priority (2026-11-28): right after Phase 9, before Phases 14 and 10–13.
