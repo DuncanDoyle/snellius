@@ -261,6 +261,29 @@ func TestHoldChangeRerunsDependentMemo(t *testing.T) {
 	}
 }
 
+// Gate review P2: a memoized dependent reruns when only its producer's comparison data changes.
+func TestCompareChangeRerunsDependentMemo(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	reason := "a"
+	src := funcCheck{name: "src", inputs: InputSet{Clock: true}, run: func(RunContext) ([]Finding, CheckResult) {
+		f := Finding{Code: CodeControllerNotReady, Severity: SeverityError, Message: "m", Compare: &CompareData{Key: "k", Reason: reason}}
+		return []Finding{f}, CheckResult{Name: "src", OK: true, CollectedAt: now}
+	}}
+	dep := funcCheck{name: "dep", inputs: InputSet{Checks: []string{"src"}}, run: func(ctx RunContext) ([]Finding, CheckResult) {
+		out, _ := ctx.Output("src")
+		return nil, CheckResult{Name: "dep", OK: true, CollectedAt: now, Detail: "src reason " + out.Findings[0].Compare.Reason}
+	}}
+	rt := Runtime{States: NewStates(), Print: func(InputSet) (uint64, bool) { return 1, true }}
+	in := Input{Now: now}
+	if d := checkNamed(Evaluate(in, []Check{src, dep}, rt), "dep").Detail; d != "src reason a" {
+		t.Fatalf("first run: %q", d)
+	}
+	reason = "b"
+	if d := checkNamed(Evaluate(in, []Check{src, dep}, rt), "dep").Detail; d != "src reason b" {
+		t.Fatalf("after a comparison-only change: %q, want the dependent rerun", d)
+	}
+}
+
 // The verifier's 012 window holds its target after the 016 is raised; the 012 then replaces the hold.
 func TestHoldPolicyTargetVerifier(t *testing.T) {
 	const reason = "Waiting for policy targets to appear"

@@ -518,6 +518,10 @@ func outputPrint(fs []Finding, cr CheckResult) uint64 {
 			str(f.parent.SectionName)
 			u64(uint64(f.parent.Port)) //nolint:gosec // hashed bits; the sign does not matter
 		}
+		if flag(f.Compare != nil); f.Compare != nil {
+			str(f.Compare.Key)
+			str(f.Compare.Reason)
+		}
 	}
 	str(cr.Name)
 	flag(cr.OK)
