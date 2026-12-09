@@ -24,10 +24,10 @@ Ships as `v0.10.0` (previous tag `v0.9.3`). Phase branch `duncandoyle/bundleLibr
 | Release gate | invalid Deployment apiVersion, memo print, docs, vendor name | reviews/release-codex.md |
 
 ## Decisions
-D-150 … D-160. D-158 (completeness only for workloads, Namespaces and Events) and D-159 (threat model: buggy or partial writer output, not a crafted bundle) were approved by the owner through the program session on 2026-12-09; the owner confirms them directly at the release gate. D-160 and its API amendment were approved by the owner directly on 2026-12-05.
+D-150 … D-160. D-158 (completeness only for workloads, Namespaces and Events) and D-159 (threat model: buggy or partial writer output, not a crafted bundle) were approved by the owner through the program session on 2026-12-09; the owner is asked to confirm them directly with the approval of the tag SHA. D-160 and its API amendment were approved by the owner directly on 2026-12-05.
 
 ## Size
-About 8,100 lines of Go including tests, against a plan of ~2,450. Steps 3 and 4 went far past their estimates; the owner's approval was relayed on 2026-12-09 and is confirmed at the release gate.
+About 8,100 lines of Go including tests, against a plan of ~2,450. Steps 3 and 4 went far past their estimates; the owner's approval was relayed on 2026-12-09; the owner is asked to confirm it with the approval of the tag SHA.
 
 ## Deferred
 - Q7 (P3): the matrix test checks a hand-written table; checks should declare their codes. First promotion minor.
