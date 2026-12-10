@@ -31,7 +31,7 @@ Status: design r8 and plan approved by the owner 2026-12-04 (option A; D-150 …
 - [x] Q9a phase review (reviews/phase-codex.md): keep 005 and controller 021; three P1s and the gate design go to planned sub-phase B.1 (D-160, proposed)
 - [x] B.1 structured evidence for the controller decisions — PR #89; reviews/B.1-design-codex.md (6 rounds), reviews/B.1-codex.md (3 rounds); phase-B.1-complete.md
 - [x] Q10 deferred to the first promotion minor (carry-over) — (P3, from B.1 re-check 2) a regression test that the per-path rejection scan stays lazy — src: reviews/B.1-codex.md
-- [ ] Q9 close, release gate ← CURRENT (after the owner merges the stack), tag `v0.10.0`, program E16 update, kgwctl notice
+- [x] Q9 close, release gate, tag `v0.10.0` on 49ad5f0 (2026-12-10), program E16 update (kgateway-tooling 5b0a14f), kgwctl notice (kgwctl#25)
 
 ### Exit gates
 - [x] tests/vet pass (observed 2026-12-09 on the candidate; CI on PR #80)
@@ -39,7 +39,7 @@ Status: design r8 and plan approved by the owner 2026-12-04 (option A; D-150 …
 - [x] design+plan cross-model review + triage: reviews/design-codex*.md (r1–r8), reviews/B.1-design-codex.md
 - [x] phase cross-model review + triage: reviews/phase-codex.md; findings fixed in B.1 (reviews/B.1-codex.md)
 - [x] decisions.md / design / plan in sync with code (D-150 … D-160; design §6.4)
-- [ ] bundle-library-complete.md written and roadmap updated (done 2026-12-09); snellius#79 closed and a comment on snellius#74 after the tag (no issue posts before the release)
+- [x] bundle-library-complete.md written and roadmap updated (done 2026-12-09); snellius#79 closed and a comment on snellius#74 after the tag (done 2026-12-10)
 
 ## Sub-phase
 none
