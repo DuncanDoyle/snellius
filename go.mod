@@ -3,6 +3,7 @@ module github.com/DuncanDoyle/snellius
 go 1.26.0
 
 require (
+	github.com/DuncanDoyle/kgwbundle v0.2.1
 	github.com/prometheus/client_model v0.6.3
 	github.com/prometheus/common v0.72.1
 	golang.org/x/oauth2 v0.37.0

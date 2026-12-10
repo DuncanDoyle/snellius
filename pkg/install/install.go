@@ -8,6 +8,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 
@@ -134,4 +135,20 @@ func podsOf(d *appsv1.Deployment, pods []*corev1.Pod) []*corev1.Pod {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
+}
+
+// Captured is a controller Deployment as an offline capture recorded it
+// (bundle library design §6.2). The zero value matches nothing.
+type Captured struct{ d *appsv1.Deployment }
+
+// NewCaptured records d as captured; the caller must not change d afterwards.
+func NewCaptured(d *appsv1.Deployment) Captured { return Captured{d: d} }
+
+// Same reports whether d is the captured copy: equal namespace, name, UID,
+// resourceVersion, generation, spec.replicas and status. A detector's edited copy is not.
+func (c Captured) Same(d *appsv1.Deployment) bool {
+	x := c.d
+	return x != nil && d != nil && x.Namespace == d.Namespace && x.Name == d.Name && x.UID == d.UID &&
+		x.ResourceVersion == d.ResourceVersion && x.Generation == d.Generation &&
+		equality.Semantic.DeepEqual(x.Spec.Replicas, d.Spec.Replicas) && equality.Semantic.DeepEqual(x.Status, d.Status)
 }

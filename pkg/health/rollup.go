@@ -165,7 +165,10 @@ func Withhold(rep Report, events, crds bool) Report {
 func Evaluate(in Input, checks []Check, rt Runtime) Report {
 	in = in.withPolicyInterpreter(checks)
 	r := Report{Install: in.Install.ID(), Counts: map[Severity]int{}, CollectedAt: in.Now}
-	memoize := rt.Print != nil && rt.States != nil
+	if in.Offline != nil {
+		r.Offline = &OfflineReport{}
+	}
+	memoize := rt.Print != nil && rt.States != nil && in.Offline == nil
 	var outputs map[string]CheckOutput
 	var outPrints map[string]uint64 // output prints of the checks a later check reads
 	inputs := make([]InputSet, len(checks))
@@ -187,7 +190,20 @@ func Evaluate(in Input, checks []Check, rt Runtime) Report {
 	held := memoize // every run is its check's memo findings, read-only and kept by the memo
 	n := 0
 	for i, c := range checks {
-		fs, cr, wake, out := evaluateOne(in, c, inputs[i], rt, memoize, outputs, outPrints)
+		var fs []Finding
+		var cr CheckResult
+		var wake time.Time
+		var out uint64
+		skip := false
+		if in.Offline != nil { // offline, a check with no decide-now branch does not run (design §6.4.4)
+			cr, skip = offlineDisabled(c, in, r.Offline)
+		}
+		if !skip {
+			fs, cr, wake, out = evaluateOne(in, c, inputs[i], rt, memoize, outputs, outPrints)
+			if in.Offline != nil { // before dependent checks read the output and before roll-up (design §7.1)
+				fs, cr = offlineRewrite(c, in, fs, cr, r.Offline)
+			}
+		}
 		if held {
 			m := rt.States.memos[c.Name()]
 			held = m != nil && sameSlice(m.findings, fs)
@@ -220,6 +236,9 @@ func Evaluate(in Input, checks []Check, rt Runtime) Report {
 		r.Counts[f.Severity]++
 	}
 	r.State = RollUp(r.Findings, r.Checks)
+	if in.Offline != nil {
+		r.State = rollUpOffline(r.Findings, r.Checks)
+	}
 	return r
 }
 
@@ -498,6 +517,10 @@ func outputPrint(fs []Finding, cr CheckResult) uint64 {
 			ref(f.parent.Ref())
 			str(f.parent.SectionName)
 			u64(uint64(f.parent.Port)) //nolint:gosec // hashed bits; the sign does not matter
+		}
+		if flag(f.Compare != nil); f.Compare != nil {
+			str(f.Compare.Key)
+			str(f.Compare.Reason)
 		}
 	}
 	str(cr.Name)

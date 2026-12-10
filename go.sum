@@ -1,3 +1,5 @@
+github.com/DuncanDoyle/kgwbundle v0.2.1 h1:kQW1SPZ188lvoNuwJtLXCRcNT3tkewdpdNtwZ0LD3yY=
+github.com/DuncanDoyle/kgwbundle v0.2.1/go.mod h1:6cwq2CkvwkAlEU7uPPUgLpRemOMzyT2iC9v79K4lfS8=
 github.com/creack/pty v1.1.9/go.mod h1:oKZEueFk5CKHvIhNR5MUki03XCEU+Q6VDXinZuGJ33E=
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=

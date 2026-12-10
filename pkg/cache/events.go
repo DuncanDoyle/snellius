@@ -18,6 +18,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	toolscache "k8s.io/client-go/tools/cache"
 
+	"github.com/DuncanDoyle/snellius/internal/cachefacts"
 	"github.com/DuncanDoyle/snellius/pkg/objects"
 )
 
@@ -30,15 +31,12 @@ var EventsKind = objects.GroupKind{Kind: "Event"}
 
 const (
 	// MaxEvents is how many Events the cache keeps; the oldest go first.
-	MaxEvents = 10000
+	MaxEvents = cachefacts.MaxEvents
 	// EventWindow is how long an observed count increase stays in Snapshot.EventDeltas.
 	EventWindow = 15 * time.Minute
 	// maxObservations bounds the observations kept per Event.
 	maxObservations = 64
 )
-
-// keptReasons are the Event reasons the cache keeps.
-var keptReasons = map[string]bool{"Unhealthy": true, "BackOff": true, "Failed": true, "FailedScheduling": true, "FailedMount": true}
 
 // eventSelector is the server-side field selector of the Events watch.
 var eventSelector = fields.AndSelectors(fields.OneTermEqualSelector("type", corev1.EventTypeWarning),
@@ -46,14 +44,7 @@ var eventSelector = fields.AndSelectors(fields.OneTermEqualSelector("type", core
 
 // EventFact is what the cache keeps of a Warning Event on a watched Pod:
 // reason, counts and times. The message is never kept.
-type EventFact struct {
-	UID, PodUID       types.UID
-	Namespace, Reason string
-	Count             int32
-	First, Last       time.Time
-	SeriesCount       int32
-	SeriesLast        time.Time
-}
+type EventFact = cachefacts.EventFact
 
 // Observation is an increase of one Event's count by Delta, seen at At.
 type Observation struct {
@@ -79,33 +70,10 @@ type eventHistory struct {
 	obs    []Observation
 }
 
-// counter is the Event's count: the series count for a series, else Count.
-func counter(ev *corev1.Event) int32 {
-	n := ev.Count
-	if ev.Series != nil {
-		n = ev.Series.Count
-	}
-	return max(n, 1)
-}
-
-// latest is the Event's most recent time.
-func latest(ev *corev1.Event) time.Time {
-	t := ev.LastTimestamp.Time
-	for _, c := range []time.Time{ev.EventTime.Time, ev.FirstTimestamp.Time, ev.CreationTimestamp.Time} {
-		if t.IsZero() {
-			t = c
-		}
-	}
-	if ev.Series != nil && ev.Series.LastObservedTime.After(t) {
-		t = ev.Series.LastObservedTime.Time
-	}
-	return t
-}
-
 // observe records ev's count, seen at now. A first count above 1, or a first
 // count of 1 from before start, is a baseline: it adds nothing and marks the Pod's history unknown.
 func (d *EventDeltas) observe(ev *corev1.Event, now time.Time) {
-	n, at := counter(ev), latest(ev)
+	n, at := cachefacts.Counter(ev), cachefacts.Latest(ev)
 	if at.IsZero() || at.After(now) {
 		at = now
 	}
@@ -276,16 +244,13 @@ func (f *eventFilter) podGone(pod types.UID) {
 	f.mu.Unlock()
 }
 
-// keep reports whether ev qualifies; the server-side selector is checked again,
-// since not every client applies it.
-func (f *eventFilter) keep(ev *corev1.Event) bool {
-	return ev.Type == corev1.EventTypeWarning && ev.InvolvedObject.Kind == "Pod" && keptReasons[ev.Reason] && f.pods.has(ev.InvolvedObject.UID)
-}
+// keep reports whether ev qualifies on a Pod of the UID set.
+func (f *eventFilter) keep(ev *corev1.Event) bool { return cachefacts.KeepEvent(ev, f.pods.has) }
 
 func storeKey(ev *corev1.Event) string { return ev.Namespace + "/" + ev.Name }
 
 func kept(ev *corev1.Event) keptEvent {
-	return keptEvent{uid: ev.UID, pod: ev.InvolvedObject.UID, at: latest(ev)}
+	return keptEvent{uid: ev.UID, pod: ev.InvolvedObject.UID, at: cachefacts.Latest(ev)}
 }
 
 // list keeps the newest qualifying Events of the complete list l in place and
@@ -293,12 +258,7 @@ func kept(ev *corev1.Event) keptEvent {
 func (f *eventFilter) list(l *corev1.EventList) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	l.Items = slices.DeleteFunc(l.Items, func(ev corev1.Event) bool { return !f.keep(&ev) })
-	f.capped = len(l.Items) > f.max
-	if f.capped {
-		slices.SortFunc(l.Items, func(a, b corev1.Event) int { return latest(&b).Compare(latest(&a)) })
-		l.Items = l.Items[:f.max]
-	}
+	l.Items, f.capped = cachefacts.KeepEvents(l.Items, f.pods.has, f.max)
 	f.kept = make(map[string]keptEvent, len(l.Items))
 	uids := make(map[types.UID]bool, len(l.Items))
 	now := f.now()
@@ -405,38 +365,6 @@ func (f *eventFilter) view(now time.Time) (map[types.UID][]Observation, map[type
 	return obs, unknown, f.capped
 }
 
-// stripEvent keeps only what EventFact and the store need; the message,
-// labels, annotations and source never reach the store.
-func stripEvent(o any) (any, error) {
-	ev, ok := o.(*corev1.Event)
-	if !ok {
-		return o, nil
-	}
-	out := &corev1.Event{ObjectMeta: metav1.ObjectMeta{Namespace: ev.Namespace, Name: ev.Name, UID: ev.UID, ResourceVersion: ev.ResourceVersion},
-		InvolvedObject: corev1.ObjectReference{UID: ev.InvolvedObject.UID}, Reason: ev.Reason, Count: ev.Count,
-		FirstTimestamp: ev.FirstTimestamp, LastTimestamp: ev.LastTimestamp, EventTime: ev.EventTime}
-	if ev.Series != nil {
-		out.Series = &corev1.EventSeries{Count: ev.Series.Count, LastObservedTime: ev.Series.LastObservedTime}
-	}
-	return out, nil
-}
-
-// eventFact projects a stored Event.
-func eventFact(ev *corev1.Event) EventFact {
-	f := EventFact{UID: ev.UID, PodUID: ev.InvolvedObject.UID, Namespace: ev.Namespace, Reason: ev.Reason, Count: ev.Count,
-		First: ev.FirstTimestamp.Time, Last: ev.LastTimestamp.Time}
-	if f.First.IsZero() {
-		f.First = ev.EventTime.Time
-	}
-	if f.Last.IsZero() {
-		f.Last = ev.EventTime.Time
-	}
-	if ev.Series != nil {
-		f.SeriesCount, f.SeriesLast = ev.Series.Count, ev.Series.LastObservedTime.Time
-	}
-	return f
-}
-
 // eventInformer watches Warning Events on Pods through f.
 func (c *Cache) eventInformer(kube kubernetes.Interface, f *eventFilter) tracked {
 	evs := kube.CoreV1().Events("")
@@ -462,7 +390,7 @@ func (c *Cache) eventInformer(kube kubernetes.Interface, f *eventFilter) tracked
 			}
 			return newFilterWatch(w, &c.running, f.event), nil
 		})
-	t.setTransform(stripEvent)
+	t.setTransform(cachefacts.StripEvent)
 	return t
 }
 

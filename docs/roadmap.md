@@ -152,6 +152,23 @@ Rescoped 2026-11-22 (D-121): declared policy visibility. Snellius never resolves
 
 **Design question:** route precedence is defined by the Gateway API spec, so evaluating it over accepted routes is "speaking Gateway API". kgateway-specific behaviour (delegation, rule replacement) is the risk. The design decides whether the controller's xDS snapshot is used as a cross-check.
 
+### Bundle mode (E16)
+**Status:** library minor complete, release candidate in the gate (PR #80, `v0.10.0`); offline promotions wait on kgwctl#24; UI not started
+**Docs:** `docs/phases/bundle-library/` (library minor)
+
+Show one kgwctl support bundle in an environment with no access to the cluster (snellius#74). Owner priority (2026-11-28): right after Phase 9, before Phases 14 and 10–13.
+1. **Library minor, now (D-150):** `v0.10.0`, before Phase 9, which becomes `v0.11.0`. Other Go programs build a snapshot from a bundle read through `kgwbundle`, or from plain objects, and run the engine once under the offline rules: missing or not-proven data never reads clean, and only KGWUI-005 and the controller case of 021 decide (D-157, owner 2026-12-04). Every other branch reads "could not check", and an offline install is never healthy. Convergence stays unknown (E14). Recorded and recomputed findings stay apart and are compared per finding. First consumer: kgwctl `bundle analyze` (Phase 4c.4). Also fixes snellius#79.
+2. **Offline promotions, after the writer fields:** each branch that reads "could not check" in `v0.10.0` decides in its own additive minor, with a design note and a Codex review against the requirements of design §7.3. Order:
+   1. KGWUI-023 (backend endpoints);
+   2. KGWUI-004 (watched namespaces);
+   3. KGWUI-024 (withheld config);
+   4. the proxy case of KGWUI-021;
+   5. the status checks: 002, 003, 011 (declared), 013, 014, 015, 016 (status), 017.
+
+   Depends on kgwctl writing list outcomes, read windows, label provenance, install completeness and comparison data into the bundle ([kgwctl#24](https://github.com/DuncanDoyle/kgwctl/issues/24), edge E16). A promotion gets a slot once kgwctl names the kgwbundle release that carries its fields. Every ownership promotion (023, 004, 024, proxy 021) needs field 4, install completeness; 023 and 004 also need field 3, label provenance. kgwbundle `v0.3.0` brings fields 1, 2, 4, 5 and 6 (kgwctl D-041), so 024 and the proxy case of 021 can come first; 023 and 004 wait for field 3. Checks that need change over time (001 growth, 006, 010, 012, 018, 019, 020) and data that bundles do not collect (025, 026, config dumps) stay "could not check" offline. The rest (001 gauge, 007, 008, 009, 022 version skew, computed 011 and 016) have no promotion path yet; each needs its own design note first.
+3. **Bundle mode UI, after Phase 9:** open a bundle in Snellius, label each finding "recorded at capture" or "recomputed", and show where they differ, with its own authorization model (no SubjectAccessReview without a cluster).
+- Not in scope: collecting bundles on a schedule, alert context in bundles (kgwctl D-038).
+
 ### Phase 10 — Security Posture
 **Status:** Not started
 **Docs:** `docs/phases/phase-10/`
@@ -180,7 +197,7 @@ This is an upgrade decision for the operator (D-088), covering kgateway, its Env
 
 **Design question:** where this UI's job stops and the job of the metrics platform starts.
 
-**Idea: alerting through exported findings (user, 2026-11-29).** Snellius publishes its findings as Prometheus metrics, so the platforms people already run (Prometheus, Thanos, Grafana, Datadog, an OTel Collector that scrapes) can alert on them. Snellius never becomes an alerting platform: no rule engine and no notification routing.
+**Idea: alerting through exported findings (user, 2026-11-29).** Snellius publishes its findings as Prometheus metrics, so the platforms people already run (a Prometheus-compatible server, an observability platform, or an OTel Collector that scrapes) can alert on them. Snellius never becomes an alerting platform: no rule engine and no notification routing.
 1. **Metric contract.** Metrics are per install, not per route: `snellius_active_findings{install,code,severity}`, `snellius_finding_evaluation_state{install,code,state}` (complete, pending or unavailable) and `snellius_finding_last_successful_evaluation_timestamp_seconds{install,code}`. Codes and severities come from fixed allowlists. Names, hosts, messages, versions, UIDs and evidence are never labels. Pull (`/metrics`) comes first and native OTLP later. Two tested example alert rules (a sustained finding, lost observation) ship outside the default chart install and are documented on snellius.dev. The first code is KGWUI-023. The design decides whether 001, 013 and 025/026 join in v1.
 2. **Release blockers.**
    1. Disclosure: opt-in, on a separate protected listener, never on the probe port. A decision under D-085 sets the boundary for machine consumers (who can read dashboards, rules, remote-write data and notifications).
