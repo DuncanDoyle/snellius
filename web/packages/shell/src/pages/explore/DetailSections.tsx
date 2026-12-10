@@ -283,8 +283,9 @@ interface NavProps {
   onJump: (e: MouseEvent<HTMLAnchorElement>, id: string) => void;
 }
 
-// A cut title shows in full on hover; one that fits gets no tooltip.
+// A cut title shows in full on hover; one that fits gets no tooltip. Moves within the entry are skipped.
 function fullTitle(e: MouseEvent<HTMLAnchorElement>) {
+  if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
   const t = e.currentTarget.querySelector<HTMLElement>(".title");
   if (t && t.scrollWidth > t.clientWidth) e.currentTarget.title = t.textContent ?? "";
   else e.currentTarget.removeAttribute("title");

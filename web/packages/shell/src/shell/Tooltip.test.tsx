@@ -1,4 +1,4 @@
-import { fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { renderWithTheme } from "../test/render";
 import { Tooltip } from "./Tooltip";
@@ -86,5 +86,26 @@ it("opens when an overlay under a resting pointer goes away and leaves the trigg
   fireEvent.mouseOver(screen.getByText("trigger"), { relatedTarget: screen.getByTestId("frame") });
   expect(screen.getByRole("tooltip")).toHaveTextContent("tip");
   fireEvent.mouseOut(screen.getByText("trigger"), { relatedTarget: screen.getByTestId("frame") });
+  expect(screen.queryByRole("tooltip")).toBeNull();
+});
+
+it("stays closed after blur while the pointer moves within the trigger", () => {
+  renderWithTheme(
+    <div data-testid="frame">
+      <Tooltip label="tip">
+        <a href="#x">
+          <span>first</span>
+          <span>second</span>
+        </a>
+      </Tooltip>
+    </div>,
+  );
+  fireEvent.mouseOver(screen.getByText("first"), { relatedTarget: screen.getByTestId("frame") });
+  expect(screen.getByRole("tooltip")).toBeInTheDocument();
+  act(() => screen.getByRole("link").focus());
+  act(() => screen.getByRole("link").blur());
+  expect(screen.queryByRole("tooltip")).toBeNull();
+  // Moving between the trigger's own parts is not a new arrival.
+  fireEvent.mouseOver(screen.getByText("second"), { relatedTarget: screen.getByText("first") });
   expect(screen.queryByRole("tooltip")).toBeNull();
 });

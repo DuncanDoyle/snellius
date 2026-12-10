@@ -252,11 +252,13 @@ it("a cut nav title shows in full on hover; one that fits gets no tooltip", () =
   const title = (name: string) => link(name).querySelector(".title") as HTMLElement;
   Object.defineProperty(title(long), "scrollWidth", { configurable: true, value: 200 });
   Object.defineProperty(title(long), "clientWidth", { configurable: true, value: 90 });
-  fireEvent.mouseOver(link(long));
+  // A lone mouseover from a rendered ancestor, as when an overlay leaves a resting pointer: no mouseout comes first.
+  const from = link(long).closest("nav");
+  fireEvent.mouseOver(title(long), { relatedTarget: from });
   expect(link(long)).toHaveAttribute("title", long);
   // The count stays outside the cut title.
   expect(title(long)).not.toHaveTextContent("3");
-  fireEvent.mouseOver(link("Rules"));
+  fireEvent.mouseOver(link("Rules"), { relatedTarget: from });
   expect(link("Rules")).not.toHaveAttribute("title");
 });
 
