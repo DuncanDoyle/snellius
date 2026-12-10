@@ -92,8 +92,19 @@ func TestPoliciesScope(t *testing.T) {
 	if !asked {
 		t.Error("the scoped list asked nothing in the scope; the test is vacuous")
 	}
-	if len(in.calls) >= len(all.calls) {
-		t.Errorf("scoped list asked %d checks cold, unscoped %d", len(in.calls), len(all.calls))
+	// Cluster-wide lists are the full read, the same for both: how many it sends
+	// before its first denial depends on scheduling, so only the rest count.
+	rest := func(cs []sar.Attributes) int {
+		n := 0
+		for _, a := range cs {
+			if a.Verb != "list" || a.Namespace != "" {
+				n++
+			}
+		}
+		return n
+	}
+	if n, m := rest(in.calls), rest(all.calls); n >= m {
+		t.Errorf("scoped list asked %d checks cold besides the full read, unscoped %d", n, m)
 	}
 	// The page's Namespace filter narrows within the scope: the two intersect.
 	both := ns0 + "," + kindLimitedNS
