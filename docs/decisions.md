@@ -1996,7 +1996,7 @@ Measured on the reference machine, 5 runs per world:
 **Consequences:** kgwctl 4c.4's acceptance cases for 004, 023 and 024, its skew case, and parity on those codes cannot pass on `v0.10.0`. kgwctl amends its acceptance or waits for the promotion minors. Promoting a branch is additive; narrowing what decides is a decision entry.
 
 ## D-158 — `v0.10.0` claims completeness only for the inputs its decisions read (2026-12-04, bundle library step 4)
-**Status:** accepted by the parent during implementation; owner approval relayed by the program session on 2026-12-09, to be confirmed by the owner directly at the release gate. Narrows design §5.3 and §13.1, in the same direction as D-157.
+**Status:** accepted by the parent during implementation; owner approval relayed by the program session on 2026-12-09, confirmed by the owner directly on 2026-12-10 at the release gate. Amended by D-161 from the first promotion minor. Narrows design §5.3 and §13.1, in the same direction as D-157.
 
 **Context:** Two Codex rounds on step 4 (`phases/bundle-library/reviews/step4-codex.md`) found five, then three, P1s in the completeness rules for resource kinds (`resources/`) and the proxy inventory: namespace-list denials at the exact list path, scope taken from another version of the kind, aggregated exclusions, duplicate replica rows. Each fix exposed another case. No `v0.10.0` decision reads these populations: KGWUI-005 and the controller case of 021 read the controller Deployment from `install/` and `workloads/` (design §6.2).
 
@@ -2007,7 +2007,7 @@ Measured on the reference machine, 5 runs per world:
 **Consequences:** kgwctl's coverage view shows Gateway API resources as observed but not complete on every `v0.10.0` bundle. Format 0 bundles keep no resource observations, because nothing proves their versions. Step 4 shrinks: the removed completeness code is not shipped.
 
 ## D-159 — Offline threat model: buggy or partial writer output, not a hostile bundle (2026-12-04, bundle library step 5 and Q8)
-**Status:** accepted by the parent during implementation; owner approval relayed by the program session on 2026-12-09, to be confirmed by the owner directly at the release gate. Item 6 is superseded by D-160.
+**Status:** accepted by the parent during implementation; owner approval relayed by the program session on 2026-12-09, confirmed by the owner directly on 2026-12-10 at the release gate. Amended by D-161 from the first promotion minor. Item 6 is superseded by D-160.
 
 **Context:** Step 5's seven Codex rounds and the Q8 review kept finding inputs that could clear a recorded finding, each crafted by hand: `-0.0` against `0`, a fractional `json.Number`, an `int32` overflow, an `items` array inside a single object, `.nan`. A bundle is one archive. It also holds the check report that the recorded findings come from, so whoever can craft its objects can also delete a recorded finding. No offline rule can protect a comparison against the author of the bundle.
 
@@ -2039,3 +2039,19 @@ Measured on the reference machine, 5 runs per world:
 **Consequences:** `v0.10.0` waits for B.1 and its review. Valid captures with unrelated gaps decide again.
 
 **Amendment (owner, 2026-12-05):** the rejection crosses from frombundle to `offline.Run` as exported API: `offline.Rejection`, `offline.Domain` and `Input.Rejections` join the tagged contract (design §4.1, §6.4.6). Adapters that rebuild an `Input` must keep `Rejections`.
+
+## D-161 — Offline trusts the writer: findings must be output kgwctl can produce (2026-12-10, after the bundle library release gate)
+**Status:** accepted (owner, 2026-12-10, "Approve"). Amends D-159. Applies from the first promotion minor after `v0.10.0`; the frozen `v0.10.0` candidate (`11d1085`) is unchanged.
+
+**Context:** D-159 put "buggy or partial writer output" in scope and a crafted bundle out of scope. In practice the line did not hold: any hand-built file can be described as a possible writer bug. Step 4, step 5 and Q8 reviews kept finding cases in hand-built fixtures (an `apiVersion` the cluster never served, duplicate proxy rows, a route file beside a denied list record). Each fix exposed another case, and D-158 dropped completeness for resource kinds and the proxy inventory as a result. Some findings were real kgwctl output and cheap to fix (the denied-list record at the exact list path, exclusion overflow under kind `other`); most were not.
+
+**Decision:**
+1. **Trusted writer.** Offline analysis assumes the bundle was written by kgwctl, at a version the library supports, and not changed afterwards.
+2. **In scope:** everything such a kgwctl can write, including every gap it records: denied, failed, cut, truncated or refused reads, exclusions (detailed and overflow), capture bounds, omitted collectors, and redaction.
+3. **Evidence bar for findings.** A review finding about bundle input counts only when it names the kgwctl code path (file and line at the supported version) that writes the input, or reproduces it from a bundle kgwctl itself captured. "A member could look like this" without that is rejected in triage with this decision as the reason. Reviewer prompts for offline work state this bar.
+4. **Integrity** (proving the bundle was not changed) is kgwctl's job, for example a checksum or signature in the manifest. Snellius may verify it once kgwctl writes it.
+5. **What stays from D-159:** the two general decode rules (D-159 item 4: typed round-trip identity and UID claims) remain, because they are cheap and also catch real writer bugs. D-160's evidence domain is unchanged.
+
+**Alternatives:** keep D-159 as is (rejected: review loops do not converge and functionality shrinks to defend against input kgwctl never writes); trust the bundle with no evidence bar (rejected: real recorded gaps, such as a denied list, must still block).
+
+**Consequences:** completeness for resource kinds and the proxy inventory (withdrawn by D-158) can return in the first promotion minor, tested against kgwctl's real record formats and writer fixtures. Offline results are documented as trustworthy for an unmodified kgwctl bundle. A cross-repo request to kgwctl for a bundle checksum is a candidate, to be filed only with owner approval.
