@@ -1,4 +1,4 @@
-import { screen } from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { renderWithTheme } from "../test/render";
 import { Tooltip } from "./Tooltip";
@@ -70,4 +70,21 @@ describe("inside an overflow container", () => {
     const tip = await openIn(window.innerHeight - 30);
     expect(tip).toHaveAttribute("data-side", "above");
   });
+});
+
+it("opens when an overlay under a resting pointer goes away and leaves the trigger there", () => {
+  renderWithTheme(
+    <div data-testid="frame">
+      <Tooltip label="tip">
+        <a href="#x">
+          <span>trigger</span>
+        </a>
+      </Tooltip>
+    </div>,
+  );
+  // The browser sends only a mouseover from the overlay's parent: no mouseout, as the overlay is gone.
+  fireEvent.mouseOver(screen.getByText("trigger"), { relatedTarget: screen.getByTestId("frame") });
+  expect(screen.getByRole("tooltip")).toHaveTextContent("tip");
+  fireEvent.mouseOut(screen.getByText("trigger"), { relatedTarget: screen.getByTestId("frame") });
+  expect(screen.queryByRole("tooltip")).toBeNull();
 });

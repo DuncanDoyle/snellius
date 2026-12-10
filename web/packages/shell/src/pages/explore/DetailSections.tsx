@@ -307,7 +307,7 @@ function SectionNav({ label, sections, current, onJump }: NavProps) {
                   aria-current={s.id === current ? "location" : undefined}
                   data-muted={s.muted ? "true" : undefined}
                   onClick={(e) => onJump(e, s.id)}
-                  onMouseEnter={fullTitle}
+                  onMouseOver={fullTitle}
                 >
                   <span className="title">{s.title}</span>
                   <Count value={s.count} />

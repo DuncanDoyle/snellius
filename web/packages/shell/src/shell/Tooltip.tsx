@@ -108,7 +108,8 @@ export function Tooltip({ label, children, placement = "center", wrap, stylesOve
     <Wrap
       ref={wrapRef}
       stylesOverride={stylesOverride}
-      onMouseEnter={() => setOpen(!pressed.current)}
+      // Over, not Enter: React drops the enter when an overlay leaves the trigger under a resting pointer.
+      onMouseOver={() => setOpen(!pressed.current)}
       onMouseLeave={() => {
         pressed.current = false;
         setOpen(false);

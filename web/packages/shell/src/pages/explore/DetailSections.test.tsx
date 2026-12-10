@@ -252,11 +252,11 @@ it("a cut nav title shows in full on hover; one that fits gets no tooltip", () =
   const title = (name: string) => link(name).querySelector(".title") as HTMLElement;
   Object.defineProperty(title(long), "scrollWidth", { configurable: true, value: 200 });
   Object.defineProperty(title(long), "clientWidth", { configurable: true, value: 90 });
-  fireEvent.mouseEnter(link(long));
+  fireEvent.mouseOver(link(long));
   expect(link(long)).toHaveAttribute("title", long);
   // The count stays outside the cut title.
   expect(title(long)).not.toHaveTextContent("3");
-  fireEvent.mouseEnter(link("Rules"));
+  fireEvent.mouseOver(link("Rules"));
   expect(link("Rules")).not.toHaveAttribute("title");
 });
 
