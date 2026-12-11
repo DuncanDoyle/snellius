@@ -48,7 +48,7 @@ none
 Program file: https://github.com/DuncanDoyle/kgateway-tooling/blob/main/program.md (read 2026-12-04 at `386d436`).
 Waiting on: nothing. kgwbundle `v0.2.1` (E16, 2026-12-02) is the input format; kgwctl `v0.2.0` ships `bundle analyze` on it.
 Consumers: E16 to kgwctl Phase 4c.4 (offline recompute), which waits on this tag. At close: update E16 in the program file, then one `cross-repo` issue in kgwctl naming E16 and `v0.10.0`, after the tag's checks pass. Earlier: E2, E3, E8 through `v0.8.0`; E7 through `v0.9.0`.
-Open `cross-repo` issues here: #79 (fixed in this release), #74 (E16; the library covers kgwctl's needs, bundle mode follows Phase 9), #78 and #71 (xdsview E15, for Phase 12), #70 (xdsview Phase 9 review, done, not closed), #63, #21, #15 (E4/E5, for Phase 12).
+Open `cross-repo` issues here: #79 (fixed in this release), #74 (E16; the library covers kgwctl's needs, bundle mode follows Phase 9), #63, #21, #15 (E4/E5, for Phase 12).
 Waiting on, for the later promotions only: [kgwctl#24](https://github.com/DuncanDoyle/kgwctl/issues/24) (design §11 writer fields, filed 2026-12-04).
 
 ## Carry-over (deferred to later phases)
@@ -92,6 +92,7 @@ Waiting on, for the later promotions only: [kgwctl#24](https://github.com/Duncan
 - (P4) Move engine's rule-set fallbacks and the Gateway CRD table behind the pack (D-128, program open question 3)
 
 ## Notes
+- 2026-12-11: xdsview notices #70 (Phase 9 design review), #71 (`v0.7.0`) and #78 (`v0.9.0`) closed; this line keeps what Phase 12 needs. Target xdsview `v0.9.0` or later. `v0.9.0` links the remaining kgateway TrafficPolicy fields to their filters (xdsview#30, D-026), with no API change: routes using them gain `FilterLink` claims, and link evidence names `policy field table v2.5.2`, so goldens carrying it change. Still unlinked: two-codec `compression` (xdsview#34). `Dependencies` and `Inputs` results may change in an xdsview minor until Phase 12 is designed; recheck at each bump.
 - 2026-12-05: step 5 and Q8 took 17 Codex rounds. Each round found narrower paths to a false "cleared offline" on malformed bundles. D-159 (owner to confirm) settles the threat model and ends the pattern with a clean-capture allowlist gate: 005 and controller 021 decide only when a bundle has no observable gap. The phase review must check whether that gate is sound or whether `v0.10.0` should ship with no decisions at all.
 - 2026-12-04: kgwctl D-041 (owner): 4c.4 ships the framework on `v0.10.0`; its 004, 023, 024, skew and parity cases move to a later kgwctl sub-phase after our promotion minors. kgwbundle `v0.3.0` (no date) carries kgwctl#24 fields 1, 2, 4, 5 and 6 (D-041 amended); field 3 later. Every ownership promotion (004, 023, 024, proxy 021) needs field 4; 023 and 004 also need field 3. D-158 (step 4, owner to confirm): resource kinds, proxy inventory and CRD metadata never complete in `v0.10.0`.
 - 2026-12-04: implementation steps land as stacked draft PRs (#82 → phase branch, #83 → #82, …), because only the owner merges. Merge them in order; after each squash merge the next PR is rebased onto the phase branch. The phase branch (#80) goes to main after the phase review.
