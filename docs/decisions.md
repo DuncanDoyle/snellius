@@ -2039,3 +2039,30 @@ Measured on the reference machine, 5 runs per world:
 **Consequences:** `v0.10.0` waits for B.1 and its review. Valid captures with unrelated gaps decide again.
 
 **Amendment (owner, 2026-12-05):** the rejection crosses from frombundle to `offline.Run` as exported API: `offline.Rejection`, `offline.Domain` and `Input.Rejections` join the tagged contract (design §4.1, §6.4.6). Adapters that rebuild an `Input` must keep `Rejections`.
+
+## D-171 — Request-free reads for a given authority (S5r) (2026-12-23, API seams design)
+**Status:** proposed (owner to confirm)
+
+**Context:** A program that loads a snapshot itself, such as a CLI or a test harness, wants the results the API shows a given caller. Every permission decision goes through `*http.Request` today: the `Authorizer` interfaces take one, and the full read applies only when the request carries the commit wrapper's state. The functions that build the results (`findingRow`, `wireEvidence`, `routeDetail`, `routePaths`) are unexported. The full-read resource set is built by an unexported type in `pkg/app`.
+
+**Decision:**
+1. `pkg/api` exports `Authority`, with `MayGet`, `MayList` and `MayReadAll`, each taking a context. An unexported adapter answers the API's questions from it, as the SAR authoriser does with the named-get scan off.
+2. `pkg/api` exports `Reader`, built by `NewReader(opts ...HandlerOption)`, with `InstallSummary`, `Findings`, `FindingDetail` and `RouteDetail`. Each takes a publication, an install ID and an `Authority`, and returns the existing exported result type. `ErrNotSynced` and `ErrNotFound` match the API's 503 and 404. An authority error is returned, never a partial result.
+3. The handlers and the `Reader` call the same unexported functions. Only the way the view is built differs. The `Reader` builds an internal request value that carries the context and fresh authorisation state, with the secure-mode projection on.
+4. `pkg/auth/sar` exports `NewKinds(served, catalog) Kinds`, the full-read resource set moved from `pkg/app` unchanged.
+5. No exported name changes. Design: `docs/phases/api-seams/design.md`.
+
+**Alternatives:** change `Authorizer` to take a context instead of a request (rejected: it breaks every implementer). Copy the filtering into a library package (rejected: two paths drift, and a drift shows more than the API). Export `view` (rejected: far larger surface).
+
+**Consequences:** The four result types become a library contract as well as wire output. The library offers secure-mode results only, and asks list questions one at a time. An equivalence test holds the library and the API to the same output for the same caller.
+
+## D-172 — Synchronous audit write (S8) (2026-12-23, API seams design)
+**Status:** proposed (owner to confirm)
+
+**Context:** A program that must know an audit record reached its sink cannot use `(*Logger).Emit`. It queues without blocking and drops on a full queue or a stopped writer. The schema 1 encoder `attrs` is unexported.
+
+**Decision:** `pkg/audit` exports `(*Logger).EmitSync(ctx, rec) error`. It stamps the record as `Emit` does, writes it now through the logger's own handler and encoding, and returns the sink's error. A level that is off writes nothing and returns the new `ErrLevelDisabled`. `write` and `EmitSync` share one unexported write function, so the counters and the encoding stay the same. `Emit`, `Summarize` and `Collapse` do not change.
+
+**Alternatives:** export `attrs` or an `Encode(io.Writer, Record)` function (rejected: a second writer outside the logger would bypass its counters and server name). Give `Emit` an error result (rejected: breaks callers and the non-blocking rule).
+
+**Consequences:** A synchronous line may come before records still in the queue. `EmitSync` blocks on the sink, so the HTTP path keeps using `Emit`.
