@@ -1,6 +1,6 @@
 # API seams (S5r, S8): Design
 
-**Status:** r3, proposed. r3 takes the six round 2 findings of `reviews/design-codex-r2.md`, r2 took the ten of `reviews/design-codex.md` (triage at the end of each). The owner decides D-171, D-172 and §15.
+**Status:** r4, proposed. r4 applies the owner's decision of 2026-12-23: the `Reader`'s Go values come from a JSON round trip through the API's own encoding (§4.3). It replaces r3's per-field copying and so settles review round 3 (`reviews/design-codex-r3.md`). r3 took round 2, r2 took round 1 (triage at the end of each review). The owner decides D-171, D-172 and §15.
 **Date:** 2026-12-23
 **Base:** `49ad5f0` (tag `v0.10.0`, the design adds no code)
 **Ships as:** a new-export minor (§13, open question 1)
@@ -23,7 +23,7 @@ Two requests from programs that use Snellius as a Go library.
 - No change to `Emit`. It stays non-blocking.
 
 ### Anti-goals
-- **The library shows more than the API.** For the same caller and the same publication, a result never holds a field, row or object that the API hides. This holds for the Go values, not only for their JSON (§4.3).
+- **The library shows more than the API.** For the same caller and the same publication, a result never holds a field, row or object that the API hides. This holds for the Go values, not only for their JSON: the `Reader` returns what the API's JSON decodes to (§4.3).
 - **An authority error reads as a deny.** The API answers 503. The library returns the error, never a partial result.
 
 ## 2. Requirements
@@ -99,7 +99,8 @@ The adapter's lookup is built from the publication's served kinds plus the core 
 ```go
 // Reader returns what the API shows one caller, for a program that holds a publication itself.
 // Each call may use a different, independently built publication. It is safe for concurrent use.
-// Results share no mutable memory with the publication, and no slice has spare capacity.
+// Each result is the API's JSON for the same caller, decoded into a fresh value, so it
+// holds only what the API sends and shares no memory with the publication.
 // It matches the API for authorities that Authority can express. A server that narrows SAR
 // with a per-object policy (Narrowed) shows less, unless the Authority applies that policy too.
 type Reader struct{ h *handler }
@@ -118,6 +119,8 @@ var (
 	ErrNotSynced = errors.New("model not synced")
 	// ErrNotFound is the API's 404: the install, finding or route is absent, hidden, not admitted, or not a route kind with a detail view.
 	ErrNotFound = errors.New("not found")
+	// ErrEncoding wraps a failure to encode a result as the API does, or to decode it back.
+	ErrEncoding = errors.New("result encoding failed")
 )
 ```
 
@@ -131,32 +134,32 @@ What each read returns:
 - **FindingDetail:** what `/findings/{id}` returns: the row, evidence, the suggested fix, next steps and every visible affected object in one page (`Next` and `Prev` empty).
 - **RouteDetail:** what `/routes/{group}/{kind}/{ns}/{name}` returns, with config and path signals, per-backend state and policy relations (`pkg/api/details.go:509`).
 
-**Go values, not only JSON.** Some fields are kept off the wire only by `json:"-"`. A Go caller can read them. Audit of the four result types and everything they reach:
+**Go values through the API's JSON (owner decision 2026-12-23).** Each read builds its result with the shared builder the handler uses (§5). It then encodes that result exactly as the API writes it: `json.NewEncoder(&buf).Encode(v)`, the call `writeJSON` makes (`pkg/api/handlers.go:168-173`). One unexported `encodeResult` holds that call, and `writeJSON` uses it too, so the two cannot drift, default options, HTML escaping on. It decodes the bytes into a fresh value of the exported result type and returns that value. The bytes are dropped.
 
-| Field (`json:"-"` unless noted) | Reached by the `Reader`? | Rule |
+So the caller gets what the HTTP API sends, by construction:
+- Fields kept off the wire by `json:"-"`, such as `EndpointsEvidence.Routes` (`pkg/health/evidence.go:277`) and `RefsEvidence.Group` (`pkg/health/own/evidence.go:93`), decode to zero values.
+- Every slice is freshly allocated at the decoded length, so capacity says nothing about hidden entries.
+- For an `omitempty` field, an absent collection and a fully hidden one both decode to nil, as both are absent on the wire.
+- Nothing is shared with the publication: pointers, slices, maps and raw bytes are all new.
+
+The decoder uses `UseNumber`. Values in `any` fields, today only `FilterDTO.Config` (`pkg/api/explore_types.go:512`), then hold `json.Number`, and integers above 2^53 keep their digits. The doc comment of `FilterDTO.Config` says so.
+
+**Do the result types decode from their own JSON?** Checked by reading the code at `49ad5f0`:
+
+| Type | Decodes today? | Notes |
 |---|---|---|
-| `health.EndpointsEvidence.Routes` (`pkg/health/evidence.go:277`) | yes: `wireEvidence` passes this type through (`pkg/api/diagnostics.go:243`) | copy, clear `Routes` |
-| `own.RefsEvidence.Group`, `.Unknown` (`pkg/health/own/evidence.go:93`, `:96`) | yes: passed through | copy, clear both |
-| `health.XDSRejectsEvidence` and its stats' `Objects` (`pkg/health/evidence.go:161`, `:180`) | yes | already cleared by `wireEvidence` (`pkg/api/diagnostics.go:163-195`) |
-| `health.Finding.Key`, `.Evidence`, `.ResourceSince`, `.Compare`, `.Basis` (`pkg/health/finding.go:345-368`) | no: `FindingRow` copies named fields only | none |
-| `health.CheckResult.Gaps`, `.Withheld`, `.ControllerLogs` (`pkg/health/finding.go:396-402`) | no: only `/health` and diagnostics carry check results | none |
-| `objects.RouteParentStatus.Written` (`pkg/objects/objects.go:235`) | no: `RouteDetail` uses API DTOs | none |
-| `kinds.Descriptor.ListOnly` (`pkg/kinds/kinds.go:54`) | no: only `/meta` | none |
-| custom `MarshalJSON` (`pkg/health`, `pkg/health/own`, `pkg/computed`) | checked: they add a kind tag or flatten a path, and drop nothing | none |
+| `InstallSummary`, `FindingRow`, `Page[LinkedRef]`, `NextStep`, `SuggestedFix` | yes | plain structs, maps with string keys, `time.Time` in UTC |
+| `RouteDetail` and every DTO it reaches | yes | no interface fields. `FilterDTO.Config` is `map[string]any` (see `UseNumber`). `computed.Path`, the one custom marshaller in `pkg/computed`, is not reached. |
+| `FindingDetail.Evidence` (`health.Evidence` interface) | yes | `(*FindingDetail).UnmarshalJSON` (`pkg/api/diagnostics.go:134`) calls `decodeEvidence` (`:114`), which uses `health.DecodeEvidence` (`pkg/health/evidence.go:305`) |
+| `*api.XDSEvidence`, `*api.RuleEvidence`, `*api.ConflictEvidence` | yes | `decodeEvidence` maps their kinds to these types. Each embeds an unexported struct (`xdsPlain`, `rulePlain`, `conflictPlain`, `pkg/api/diagnostics.go:40-101`). `encoding/json` decodes into an embedded unexported non-pointer struct and lets the outer `RecentlyChanged`, `Policy` and `Others` win, so a round trip keeps the bytes. Checked with a scratch program outside the repo. |
+| the eleven `health` evidence kinds (`pkg/health/evidence.go:316-347`) | yes | plain structs. Their `MarshalJSON` only adds the kind tag, which decoding ignores. |
+| evidence of any other Go type | yes, as `*health.RawEvidence` | `DecodeEvidence` keeps unknown kinds as raw bytes (`:350`), and `RawEvidence.MarshalJSON` returns them (`:302`). The bytes are already compact and escaped by the first encode, so a re-encode is identical. |
 
-**Owned memory.** The promise is kept: a result shares no mutable memory with the publication. `wireEvidence` changes in the shared code. Every evidence type gets a deep copy, written per type in a new `pkg/api/evidence_copy.go`: pointers, nested slices, maps and raw bytes are copied, not only the outer struct. Known nested data today:
+No type fails to decode today, so no decoder is added and no evidence type is withheld. Criterion 3 keeps this true: a new type that does not round trip fails it.
 
-| Evidence | Nested mutable data |
-|---|---|
-| `ProcessEvidence` | `DeployerError.Object` pointer (`pkg/health/evidence.go:34`, `:57`), kept by today's struct copy (`pkg/api/diagnostics.go:204-212`) |
-| `VersionSkewEvidence` | pod-name slices inside proxies and replicas (`pkg/health/evidence.go:95-108`) |
-| `XDSRejectsEvidence` | `Classes` and `ReportedBy` slices (`pkg/health/evidence.go:158`, `:188`) under today's outer copies |
-| `own.RefsEvidence` | `Candidates` and `Ports` slices (`pkg/health/own/evidence.go:84-96`) |
-| `RawEvidence` | the JSON bytes (`pkg/health/evidence.go:293-302`) |
+**Errors.** An encode or decode error returns the error and no result. It is a bug, not a permission answer, so it is wrapped as `ErrEncoding`, which the `Reader` exports for `errors.Is`.
 
-An evidence type the copy does not know is withheld from the `Reader` result, with `EvidenceRestricted` set, rather than passed through. The HTTP path keeps encoding it, so the JSON does not change. Two reflection tests guard this: one fails when a type `health.DecodeEvidence` knows has no copier, the other fails when a copied result shares a pointer, slice array or map with its source.
-
-**No spare capacity.** Go callers can read `cap`. Several builders size a slice from the population before filtering, for example `make([]RouteAttachment, 0, len(fs))` (`pkg/api/details.go:615`), the listener results in `pkg/api/explain.go:189-206`, the ancestors and effective edges (`pkg/api/details.go:830`, `:983`), and `visibleNames` (`pkg/api/diagnostics.go:150`). Its capacity could tell how many entries were hidden. Rather than fix each builder, the `Reader` clips every slice in its result to its length, once, at the result boundary. A reflection walk does it over every exported field, nested slices included. Evidence copies are allocated at exact length, so the walk skips the `Evidence` field, whose types embed unexported structs that reflection cannot set. The HTTP path does not need it: JSON shows only the elements. A test checks that no slice in a result has `cap > len`.
+**Cost.** One extra encode and decode per call, on top of the encode the HTTP path already does. The repo has no benchmark of encoding alone, so this is an estimate, not a measurement. `encoding/json` runs at roughly 50 to 150 MB/s on structs like these. A route detail of 20 to 200 KB then costs about 0.2 to 4 ms per call, and an install summary or finding detail well under 1 ms. That is small next to building the result, which includes a fresh path topology per call (§5). It is acceptable for a CLI or a local server. A caller that needs more can read the HTTP API.
 
 ### 4.4 `pkg/auth/sar`: the full-read resource set
 
@@ -196,7 +199,7 @@ var (
 
 ### 4.6 Name checks
 
-None of `Authority`, `MayGet`, `MayList`, `MayReadAll`, `Reader`, `NewReader`, `ErrNotSynced`, `ErrNotFound` exists in `pkg/api` today. `NewKinds` is new in `pkg/auth/sar`. `EmitSync`, `ErrLevelDisabled` and `ErrStopped` are new in `pkg/audit`. `Reader` shares its name with `io.Reader`, but only as `api.Reader` (open question 6).
+None of `Authority`, `MayGet`, `MayList`, `MayReadAll`, `Reader`, `NewReader`, `ErrNotSynced`, `ErrNotFound`, `ErrEncoding` exists in `pkg/api` today. `NewKinds` is new in `pkg/auth/sar`. `EmitSync`, `ErrLevelDisabled` and `ErrStopped` are new in `pkg/audit`. `Reader` shares its name with `io.Reader`, but only as `api.Reader` (open question 6).
 
 ## 5. One filtering path: the handler refactor
 
@@ -230,7 +233,7 @@ After the build, a recorded error is returned instead of the result. This is the
 
 ## 6. What stays unexported
 
-`view` and its methods, `findingRow`, `findingRows`, `wireEvidence`, the evidence copiers, the capacity clip, `routePaths`, `pathModel`, `linker`, the detail type, the adapter, `installHeader`, `project`, `internal/authref`, and `writeRecord` and `attrs` in `pkg/audit`. The result types are the public contract. The way they are computed is not.
+`view` and its methods, `findingRow`, `findingRows`, `wireEvidence`, the round trip, `routePaths`, `pathModel`, `linker`, the detail type, the adapter, `installHeader`, `project`, `internal/authref`, and `writeRecord` and `attrs` in `pkg/audit`. The result types are the public contract. The way they are computed is not.
 
 ## 7. Compatibility
 
@@ -238,20 +241,23 @@ No exported name in `pkg/` changes or goes away. `Authorizer`, `FullReader`, `Li
 
 `newSARKinds` in `pkg/app` is unexported. Moving it changes no public API. The served-kinds monitor still drives the catalog in the server. The SAR authoriser's reference checks move to `internal/authref` with the same rules.
 
-The four result types become library output as well as wire output. A later field added to them reaches both. A later field with `json:"-"` needs the same review as §4.3, and the reflection test catches it for evidence.
+The four result types become library output as well as wire output. A later field added to them reaches both. A later field with `json:"-"` stays off the library too, because of the round trip. A later type that does not decode from its own JSON fails criterion 3.
 
 ## 8. Engine and data-plane cost
 
-None. No check, no watch, no computed view changes. A `Reader` call costs what the matching API request on a fresh handler costs: no batching of list questions, no shared path memo, plus the evidence copy and the capacity clip.
+None. No check, no watch, no computed view changes. A `Reader` call costs what the matching API request on a fresh handler costs: no batching of list questions, no shared path memo, plus one encode and decode (§4.3).
 
 ## 9. Testing (acceptance criteria)
 
 1. **Equivalence (`pkg/api/library_test.go`).** For each world of the golden cases (`pkg/api/golden_test.go:61`, `:96`, `:120`) and the secure rule worlds (`pkg/api/rule_test.go:191`), and for each authority in a table, serve the API with `WithSecureMode()` and the adapter as its `Authorizer`. Compare the JSON of each `Reader` result with the API body for the same caller: `/installs` entry, all `/findings` pages joined, `/findings/{id}` with all affected pages joined, and `/routes/…`. The table has five rows: full read, list in one namespace only, get by name only on one route, nothing, and an authority that fails on one named question (criterion 2).
 2. **Production SAR comparison.** Over one fake checker, `sar.Authorizer` and the adapter on an `Authority` backed by that checker give the same answer to every question. Cases: unmapped kinds, names over 253 bytes, namespaced refs with an empty or overlong namespace, and cluster-scoped kinds with and without a namespace. A run of the equivalence table with `sar.Authorizer` serving the API gives the same bodies. Failures are injected on one permission question, not by call count: the checker fails `list` of HTTPRoutes in a namespace that holds a reachable route. SAR batches, caches and orders its questions differently from the adapter, so a call count would hit different questions. Each run, HTTP and `Reader` alike, gets a fresh checker and a fresh SAR cache. A third-call failure stays as an adapter-only test that no partial result comes back.
-3. **Go values.**
+3. **Round trip.**
+   - Re-encode: for every `Reader` result over every fixture of criterion 1, the decoded value encodes to the same bytes the API wrote for that caller.
+   - Evidence: one fixture per evidence kind, each run through `FindingDetail`. That is the eleven `health` kinds, the three API kinds (`XDSEvidence`, `RuleEvidence`, `ConflictEvidence`), a `RawEvidence` with an unknown kind, and a custom Go evidence type unknown to the decoder, which comes back as `RawEvidence`. Each re-encodes to the API's bytes.
    - A KGWUI-023 finding on a visible Service, with a hidden route that names the port: `FindingDetail.Evidence.(*health.EndpointsEvidence).Routes` is empty, and the model's evidence still holds the route.
-   - Mutation: for each evidence type, change every field of the returned evidence (pointers, nested slices, maps, raw bytes). The publication's evidence and a second read are unchanged. The two reflection tests of §4.3 pass.
-   - Capacity: two worlds with the same visible objects and different hidden populations (hidden route attachments, listeners, ancestors, envoy resource names). The results are equal with `reflect.DeepEqual`, and every slice has `cap == len`.
+   - A `FilterDTO.Config` with an integer above 2^53 keeps its digits.
+   - Mutation: change every reachable field of a returned `InstallSummary`, `FindingDetail` (with evidence) and `RouteDetail` (with filter config), through slices, maps and pointers. The publication and a second read are unchanged. Run it with concurrent reads under `-race`.
+   - Errors: a result type made to fail encoding or decoding in a test returns `ErrEncoding` and no result.
 4. **Independent publications.** One `Reader` reads publication A, then B. A and B are assembled on their own, with the same install, fingerprint and computed generation, and different routes and backends. The route detail for B equals a fresh handler's answer over B, and differs from A's.
 5. **Route-kind gate.** Through both entry points: an admitted Gateway asked as a route, an unsupported route kind, and a valid route kind in the wrong group. Each is `ErrNotFound` and HTTP 404.
 6. **Affected list.** A finding with more than `affectedLimit` (50) visible affected objects and hidden ones mixed in. The `Reader` returns every visible one in order and no hidden one. The joined HTTP pages equal it.
@@ -266,7 +272,7 @@ None. No check, no watch, no computed view changes. A `Reader` call costs what t
 12. **Shutdown during a blocked synchronous write.** Deterministic, with a sink that blocks on a channel:
     1. Start `Run` and enter an `EmitSync` write.
     2. Block the sink after it reports entry.
-    3. Cancel `Run`, and check that it has not returned.
+    3. Cancel `Run`. Wait on a package-private test hook that `Run` signals when it reaches the `syncMu` barrier. Then check that `Run` has not returned.
     4. Release the sink, and check that both `EmitSync` and `Run` finish.
     5. Close the sink, and check that a later `EmitSync` returns `ErrStopped` without touching it.
     A disabled record on the stopped logger returns `ErrLevelDisabled`.
@@ -279,17 +285,16 @@ The work lands in two pull requests, S8 first. S8 is small, independent and appr
 
 | PR | File | Production lines | Test lines |
 |---|---|---|---|
-| 1 (S8) | `pkg/audit/audit.go`, `audit_test.go` | ~70 | ~200 (criteria 11, 12) |
-| 2 (S5r) | `pkg/api/library.go` (new): `Authority`, adapter, `Reader`, four reads, errors, context masking, per-call memo, capacity clip | ~300 | |
-| 2 | `pkg/api/evidence_copy.go` (new): deep copy per evidence type | ~220 | |
-| 2 | `pkg/api/handlers.go`, `findings.go`, `details.go`, `diagnostics.go`: shared builders, `startDetail` split, `open` returns `ok` | ~130 changed | |
+| 1 (S8) | `pkg/audit/audit.go`, `audit_test.go` | ~80 (with the test hook) | ~220 (criteria 11, 12) |
+| 2 (S5r) | `pkg/api/library.go` (new): `Authority`, adapter, `Reader`, four reads, errors, context masking, per-call memo, round trip | ~280 | |
+| 2 | `pkg/api/handlers.go`, `findings.go`, `details.go`, `explore_types.go`: shared builders, `encodeResult`, `startDetail` split, `open` returns `ok`, `FilterDTO.Config` comment | ~130 changed | |
 | 2 | `internal/authref` (new): resource mapping and reference checks | ~130 (~90 moved) | |
 | 2 | `pkg/auth/sar/kinds.go` (new), `authorizer.go`, `pkg/app/kinds_sar.go` | ~120 (~90 moved) | |
-| 2 | `pkg/api/library_test.go` (new) | | ~700 (criteria 1, 3 to 9) |
-| 2 | `pkg/api/evidence_copy_test.go` (new) | | ~200 (mutation and reflection) |
+| 2 | `pkg/api/library_test.go` (new) | | ~700 (criteria 1, 4 to 9) |
+| 2 | `pkg/api/roundtrip_test.go` (new): evidence fixtures, re-encode, mutation | | ~250 (criterion 3) |
 | 2 | `pkg/auth/sar` and `pkg/app` tests | | ~200 (criteria 2, 10) |
 
-PR 1: 2 files, about 270 lines. PR 2: about 16 files, about 2,000 lines, of which ~900 production (~180 of it moved) and ~1,100 tests. In total about 18 files and 2,300 lines, a little over half of it tests. r3 is larger than r2 because of the recursive evidence copy, the capacity clip and their tests. It drops r2's view refactor. Both pull requests pass the change-size limit, so the owner approves the scope before code.
+PR 1: 2 files, about 300 lines. PR 2: about 15 files, about 1,800 lines, of which ~660 production (~180 of it moved) and ~1,150 tests. In total about 17 files and 2,100 lines, about two thirds of it tests. r4 is smaller than r3: the round trip replaces the evidence copiers, the capacity clip and their tests. Both pull requests pass the change-size limit, so the owner approves the scope before code.
 
 ## 11. Releases
 
@@ -297,7 +302,7 @@ Both seams add exported names, so they need a minor. Open question 1 asks which 
 
 ## 12. Decisions
 
-- **D-171** (S5r): request-free reads through `Authority` and `Reader`, one filtering path, secure-mode projection only, results that own their memory and carry no spare capacity, a fresh path memo per call, a guarantee limited to what `Authority` expresses, full-read set as `sar.NewKinds`.
+- **D-171** (S5r): request-free reads through `Authority` and `Reader`, one filtering path, secure-mode projection only, results decoded from the API's own JSON, a fresh path memo per call, a guarantee limited to what `Authority` expresses, full-read set as `sar.NewKinds`.
 - **D-172** (S8): `(*Logger).EmitSync`, `ErrLevelDisabled` and `ErrStopped`. A stopped logger refuses synchronous writes, and `ErrLevelDisabled` wins over `ErrStopped`. `Emit` is unchanged.
 
 ## 13. Version
@@ -307,9 +312,9 @@ Recommendation: these seams ship alone as `v0.11.0`, and Phase 9 becomes `v0.12.
 ## 14. Risks
 
 - **The request value at the boundary.** A later change may read more of the request inside the view, such as a header. The library would then see an empty value. Mitigation: the equivalence test runs every read under each authority, and a comment on `newView` names the `Reader` as a caller. Removing the request from the view is a separate goal, not part of this design.
-- **New evidence types.** A new evidence type needs a copier. The reflection test fails until it has one, and until then the `Reader` withholds that evidence.
+- **A type that stops decoding.** A later result field of interface type, or a type without a decoder, would break the round trip. Criterion 3 fails on it, and the `Reader` returns `ErrEncoding` rather than a partial value.
 - **Adapter drift.** If the production authoriser changes its population rule, adapter answers differ from the server's. Criterion 2 catches it, because it runs `sar.Authorizer` itself with fresh state per run.
-- **New serialisation-only fields.** A later `json:"-"` field outside evidence is not caught by the reflection test. Mitigation: §7 makes it a review rule.
+- **Round-trip cost.** One extra encode and decode per call (§4.3, an estimate). Acceptable for a CLI or a local server. A high-volume caller should use the HTTP API.
 - **The result types become a library contract.** Changes to `RouteDetail` and friends now need a library review as well as a wire review.
 - **No batching.** A limited authority over a large snapshot asks one question at a time. That is fine for a CLI and too slow for a server. Batching can come later as an optional interface on `Authority`.
 - **`sar` dependencies.** A program that wants only `NewKinds` imports `pkg/auth/sar`, which pulls in the Kubernetes client. A program that holds a snapshot has it already.
@@ -323,3 +328,4 @@ Recommendation: these seams ship alone as `v0.11.0`, and Phase 9 becomes `v0.12.
 5. **"Basis" and "withheld reason" in the finding detail.** The API's finding detail has no basis field and no reason code. It has `Restricted`, `EvidenceRestricted`, the restricted detail text, and the fix's `Basis` text. The design returns exactly that. Is that enough?
 6. **Names.** `Reader`, `MayGet`/`MayList`/`MayReadAll`, `internal/authref`, or other names?
 7. **Named-get scan.** Should `NewReader` take the scan setting, so the adapter can match a server run with `--authz-named-get-scan`?
+8. **Numbers in `any` fields.** The round trip decodes with `UseNumber`, so `FilterDTO.Config` holds `json.Number`, not `float64` as a plain `json.Unmarshal` gives. Exact digits are recommended. Is `json.Number` acceptable to consumers?
