@@ -19,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -159,7 +160,7 @@ func newAuthz(c *fakeChecker, clk clock.WithTicker, reg *obs.Registry, opts ...f
 
 var t0 = time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
 
-// fastClock runs scale times faster than wall time from t0, so limiter minutes pass in seconds.
+// fastClock runs scale times faster than the time package's clock from t0.
 type fastClock struct {
 	start time.Time
 	scale time.Duration
@@ -424,7 +425,10 @@ func TestBudgetSARDeniedList(t *testing.T) {
 
 	t.Run("load", func(t *testing.T) {
 		for _, p := range []page{pages[0], pages[4], pages[3]} {
-			t.Run(strings.TrimPrefix(p.name, "/"), func(t *testing.T) { loadTest(t, secure, p) })
+			// A synctest bubble's clock moves only when every goroutine waits, so CPU time costs no bench time.
+			t.Run(strings.TrimPrefix(p.name, "/"), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) { loadTest(t, secure, p) })
+			})
 		}
 	})
 
@@ -584,7 +588,7 @@ func (m *missTrace) waited(a sar.Attributes, d time.Duration) {
 }
 
 // loadTest runs 50 namespace-grants viewers polling p every 5 s at once with
-// the D-100 limits, on a clock 10× wall time, until each is past its deny
+// the D-100 limits, on a clock 10× the bubble's time, until each is past its deny
 // refresh, under a hard deadline. Every viewer gets a first 200 within all
 // viewers' cold SARs at the default rate plus a minute, then scores at least
 // minScored polls through an answered deny refresh, of which at least 95 % answer 200;
@@ -811,7 +815,7 @@ func loadTest(t *testing.T, secure func(api.Authorizer, func() time.Time, ...api
 	if n := got[api.AuditCheckLimit] + got["cut "+api.AuditCheckLimit]; n > 0 || capHits.Load() > 0 {
 		t.Errorf("load %s: %d polls answered check-limit, %d passed the check cap", p.name, n, capHits.Load())
 	}
-	// The full-read timeout is wall time, ten times longer here; a cluster-wide list waiting under the allow TTL hit neither.
+	// The full-read timeout runs on the time package's clock, ten times longer here; a cluster-wide list waiting under the allow TTL hit neither.
 	if trace.fullWait >= sar.DefaultAllowTTL {
 		t.Errorf("load %s: a cluster-wide list waited %v from its miss to its SAR, past the %v full-read timeout", p.name, trace.fullWait, sar.DefaultAllowTTL)
 	}
