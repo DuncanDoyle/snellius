@@ -1,6 +1,6 @@
 # API seams (S5r, S8): Design
 
-**Status:** r6, proposed. r6 takes the two round 5 findings of `reviews/design-codex-r5.md`. r5 took the three of round 4. r4 applies the owner's decision of 2026-12-23: the `Reader`'s Go values come from a JSON round trip through the API's own encoding (§4.3). It replaces r3's per-field copying and so settles review round 3 (`reviews/design-codex-r3.md`). r3 took round 2, r2 took round 1 (triage at the end of each review). The owner decides D-171, D-172 and §15.
+**Status:** r7, proposed. r7 takes the two round 6 findings of `reviews/design-codex-r6.md`. r6 took round 5, r5 took round 4. r4 applies the owner's decision of 2026-12-23: the `Reader`'s Go values come from a JSON round trip through the API's own encoding (§4.3). It replaces r3's per-field copying and so settles review round 3 (`reviews/design-codex-r3.md`). r3 took round 2, r2 took round 1 (triage at the end of each review). The owner decides D-171, D-172 and §15.
 **Date:** 2026-12-23
 **Base:** `49ad5f0` (tag `v0.10.0`, the design adds no code)
 **Ships as:** a new-export minor (§13, open question 1)
@@ -94,6 +94,10 @@ The boundary of the package:
 
 The adapter's lookup is built from the publication's served kinds plus the core kinds. An `Authority` therefore never sees an unmapped kind, an overlong name or a bad namespace.
 
+**Prefetched population answers (corrects existing HTTP behaviour).** With production SAR, the HTTP view prefetches list answers in batches (`pkg/api/visible.go:112-159`). A prefetch turns each ref into a `ListQuery` and drops its name. `ResolveLists` checks only kind and namespace (`pkg/auth/sar/batch.go:66-76`). Then `view.member` accepts a prefetched allow directly (`pkg/api/visible.go:206-211`), without the 253-byte name check that `Authorizer.authorize` makes (`pkg/auth/sar/authorizer.go:194`). So today an object with a too-long name is admitted through a prefetched list answer, while a direct check denies it. The adapter has no batching, so the `Reader` would deny it.
+
+r7 applies the object validation consistently. `view.member` calls `authref.ObjectChecks(ref)` before it accepts a prefetched answer. That call makes the object checks a list question cannot make (today the name length). A ref that fails is denied, as a direct check denies it. **This corrects existing HTTP behaviour: a too-long object name is no longer admitted through a prefetched list answer.** It can change a projected report, for example when such a ref is in a finding's basis. It is not a release-note item unless the owner says so (open question 9).
+
 ### 4.3 `pkg/api`: the reads
 
 ```go
@@ -172,7 +176,11 @@ Config map[string]any `json:"config,omitempty"`
 
 No type fails to decode today, so no decoder is added and no evidence type is withheld. Criterion 3 keeps this true: a new type that does not round trip fails it.
 
-**The evidence contract, by wire kind and schema.** The decoder never sees the Go type that produced the JSON. It dispatches on the `kind` field alone (`pkg/health/evidence.go:305-350`, `pkg/api/diagnostics.go:114-130`). So the contract is about the wire:
+**The evidence contract, by wire kind and schema.** The decoder never sees the Go type that produced the JSON. It dispatches on the `kind` member alone. `health.DecodeEvidence` owns that dispatch (`pkg/health/evidence.go:305-350`). `decodeEvidence` in `pkg/api` (`pkg/api/diagnostics.go:114-130`) and the `FindingDTO` decoder (`pkg/api/explore_types.go:53`) both call it and never parse the kind themselves.
+
+**Exact `kind` member.** Today `DecodeEvidence` reads the kind into a struct field tagged `json:"kind"`. `encoding/json` matches struct fields case-insensitively, so a payload with both `"kind"` and `"Kind"` lets the later one select the schema. r7 changes `DecodeEvidence` to decode the top level into `map[string]json.RawMessage` and read the `"kind"` key exactly. A member named `"Kind"` or `"KIND"` is then an ordinary field of the payload. A `"kind"` value that is not a JSON string is `ErrEncoding`. Duplicate exact `"kind"` members are an unsupported representation: the last one wins, because `encoding/json` does not report duplicates.
+
+So the contract is about the wire:
 1. A recognised kind (the eleven `health` kinds) is decoded with that kind's existing schema: the `health` type, or the API's converted type for `xds-rejects`, `rule-replaced` and `listener-conflict`.
 2. An unknown string kind keeps its raw payload as `*health.RawEvidence`.
 3. A representation that fails to decode, such as a non-string `kind` or a field of the wrong JSON type, returns `ErrEncoding` and no result.
@@ -272,11 +280,13 @@ None. No check, no watch, no computed view changes. A `Reader` call costs what t
 
 1. **Equivalence (`pkg/api/library_test.go`).** For each world of the golden cases (`pkg/api/golden_test.go:61`, `:96`, `:120`) and the secure rule worlds (`pkg/api/rule_test.go:191`), and for each authority in a table, serve the API with `WithSecureMode()` and the adapter as its `Authorizer`. Compare the JSON of each `Reader` result with the API body for the same caller: `/installs` entry, all `/findings` pages joined, `/findings/{id}` with all affected pages joined, and `/routes/…`. The table has five rows: full read, list in one namespace only, get by name only on one route, nothing, and an authority that fails on one named question (criterion 2).
 2. **Production SAR comparison.** Over one fake checker, `sar.Authorizer` and the adapter on an `Authority` backed by that checker give the same answer to every question. Cases: unmapped kinds, names over 253 bytes, namespaced refs with an empty or overlong namespace, and cluster-scoped kinds with and without a namespace. A run of the equivalence table with `sar.Authorizer` serving the API gives the same bodies. Failures are injected on one permission question, not by call count: the checker fails `list` of HTTPRoutes in a namespace that holds a reachable route. SAR batches, caches and orders its questions differently from the adapter, so a call count would hit different questions. Each run, HTTP and `Reader` alike, gets a fresh checker and a fresh SAR cache. A third-call failure stays as an adapter-only test that no partial result comes back.
+   - Prefetched population answer: a real projected finding fixture whose resource has a 254-byte name, in a namespace the caller may list. Production SAR serves HTTP, so the view prefetches the list answer. The finding is absent from `/findings` and from the `Reader`'s `Findings`, and both projected reports agree. A second fixture puts the overlong ref in a finding's basis.
 3. **Round trip.** Three separate assertions:
    1. **Reader round trip.** For every `Reader` result over every fixture of criterion 1, the shared builder's result encoded by `encodeResult` equals, byte for byte, that result decoded by the `Reader` and encoded again. This catches a lossy decoder.
    2. **Reader against HTTP.** Both sides get the same generic canonicalisation: the raw JSON is decoded with `json.Decoder` and `UseNumber` into `any`, then re-encoded with sorted keys. The `Reader` side is the `encodeResult` bytes of its result. Only the HTTP side gets envelope extraction and page reconstruction first: it picks the install's entry from `/installs`, joins the `/findings` pages into one list of rows, and joins the affected pages of `/findings/{id}` into one page with empty cursors. The canonical bytes of the two sides must be equal. Canonicalisation never calls the `Reader`'s evidence decoder, so a lossy decoder cannot make both sides agree. Assertions 1 and 3 stay literal byte comparisons.
    3. **Direct body equality.** Route detail, and finding detail with at most one affected page, need no normalisation. Their `Reader` result, encoded by `encodeResult`, equals the HTTP body byte for byte.
    - Evidence: one fixture per evidence kind, each run through `FindingDetail` and assertions 1 to 3. That is the eleven `health` kinds, the three API kinds (`XDSEvidence`, `RuleEvidence`, `ConflictEvidence`), a `RawEvidence` with an unknown kind, and a custom Go evidence type with its own unknown kind, which comes back as `RawEvidence` with the same bytes.
+   - Exact kind: a custom Go evidence type that emits `{"kind":"example.test/diagnostic","Kind":"process","diagnostic":"…"}`. The `Reader` returns `*health.RawEvidence` with the same bytes as the HTTP body, not `*health.ProcessEvidence`.
    - Reused kind (unsupported, rule 4 of §4.3): a custom Go evidence type that emits `{"kind":"process",…}` with one extra field. The `Reader` returns `*health.ProcessEvidence` without the extra field, and the HTTP body still carries it. The test asserts exactly this documented loss.
    - Bad representation: evidence whose `kind` is a number returns `ErrEncoding` and no result.
    - A KGWUI-023 finding on a visible Service, with a hidden route that names the port: `FindingDetail.Evidence.(*health.EndpointsEvidence).Routes` is empty, and the model's evidence still holds the route.
@@ -314,13 +324,15 @@ The work lands in two pull requests, S8 first. S8 is small, independent and appr
 | 1 (S8) | `pkg/audit/audit.go`, `audit_test.go` | ~80 (with the test hook) | ~220 (criteria 11, 12) |
 | 2 (S5r) | `pkg/api/library.go` (new): `Authority`, adapter, `Reader`, four reads, errors, context masking, per-call memo, round trip | ~280 | |
 | 2 | `pkg/api/handlers.go`, `findings.go`, `details.go`, `explore_types.go`: shared builders, `encodeResult`, `startDetail` split, `open` returns `ok`, `FilterDTO.Config` comment | ~130 changed | |
+| 2 | `pkg/api/visible.go`: object checks before a prefetched answer | ~10 changed | |
+| 2 | `pkg/health/evidence.go`, `evidence_test.go`: exact `kind` dispatch | ~20 changed | ~60 |
 | 2 | `internal/authref` (new): resource mapping and reference checks | ~130 (~90 moved) | |
 | 2 | `pkg/auth/sar/kinds.go` (new), `authorizer.go`, `pkg/app/kinds_sar.go` | ~120 (~90 moved) | |
-| 2 | `pkg/api/library_test.go` (new) | | ~700 (criteria 1, 4 to 9) |
+| 2 | `pkg/api/library_test.go` (new) | | ~760 (criteria 1, 2 prefetch case, 4 to 9) |
 | 2 | `pkg/api/roundtrip_test.go` (new): evidence fixtures, re-encode, mutation | | ~250 (criterion 3) |
 | 2 | `pkg/auth/sar` and `pkg/app` tests | | ~200 (criteria 2, 10) |
 
-PR 1: 2 files, about 300 lines. PR 2: about 15 files, about 1,800 lines, of which ~660 production (~180 of it moved) and ~1,150 tests. In total about 17 files and 2,100 lines, about two thirds of it tests. r4 is smaller than r3: the round trip replaces the evidence copiers, the capacity clip and their tests. Both pull requests pass the change-size limit, so the owner approves the scope before code.
+PR 1: 2 files, about 300 lines. PR 2: about 18 files, about 1,970 lines, of which ~690 production (~180 of it moved) and ~1,270 tests. In total about 20 files and 2,270 lines, about two thirds of it tests. r4 is smaller than r3: the round trip replaces the evidence copiers, the capacity clip and their tests. Both pull requests pass the change-size limit, so the owner approves the scope before code.
 
 ## 11. Releases
 
@@ -355,4 +367,5 @@ Recommendation: these seams ship alone as `v0.11.0`, and Phase 9 becomes `v0.12.
 6. **Names.** `Reader`, `MayGet`/`MayList`/`MayReadAll`, `internal/authref`, or other names?
 7. **Named-get scan.** Should `NewReader` take the scan setting, so the adapter can match a server run with `--authz-named-get-scan`?
 8. **Failure scope.** Accept per-operation failure scope (recommended), or require endpoint-wide failure equivalence, which means evaluating all installs on every summary read?
-9. **Numbers in `any` fields.** Closed: accepted in round 4. `FilterDTO.Config` holds `json.Number` in `Reader` results, documented in its doc comment (§4.3).
+9. **HTTP behaviour correction.** Do you acknowledge that r7 changes existing HTTP behaviour: an object with a name over 253 bytes is no longer admitted through a prefetched list answer (§4.2)? It is not a release-note item unless you say so.
+10. **Numbers in `any` fields.** Closed: accepted in round 4. `FilterDTO.Config` holds `json.Number` in `Reader` results, documented in its doc comment (§4.3).
