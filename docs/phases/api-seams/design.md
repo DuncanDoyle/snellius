@@ -1,6 +1,6 @@
 # API seams (S5r, S8): Design
 
-**Status:** r5, proposed. r5 takes the three round 4 findings of `reviews/design-codex-r4.md`. r4 applies the owner's decision of 2026-12-23: the `Reader`'s Go values come from a JSON round trip through the API's own encoding (§4.3). It replaces r3's per-field copying and so settles review round 3 (`reviews/design-codex-r3.md`). r3 took round 2, r2 took round 1 (triage at the end of each review). The owner decides D-171, D-172 and §15.
+**Status:** r6, proposed. r6 takes the two round 5 findings of `reviews/design-codex-r5.md`. r5 took the three of round 4. r4 applies the owner's decision of 2026-12-23: the `Reader`'s Go values come from a JSON round trip through the API's own encoding (§4.3). It replaces r3's per-field copying and so settles review round 3 (`reviews/design-codex-r3.md`). r3 took round 2, r2 took round 1 (triage at the end of each review). The owner decides D-171, D-172 and §15.
 **Date:** 2026-12-23
 **Base:** `49ad5f0` (tag `v0.10.0`, the design adds no code)
 **Ships as:** a new-export minor (§13, open question 1)
@@ -126,6 +126,13 @@ var (
 ```
 
 `install` is the install ID that `/api/v1/installs` returns. An authority error comes back wrapped, testable with `errors.Is`. That is the API's 503 "authz-unavailable".
+
+**Equivalence contract and failure scope.** Each `Reader` operation asks only the permission questions that it needs. Error equivalence covers those questions only:
+- A `Reader` operation fails with an authority error exactly when one of its own questions fails. It then returns no result.
+- A successful `InstallSummary` equals its entry in `/installs` whenever `/installs` succeeds for the same caller.
+- `/installs` builds every install in one view (`pkg/api/handlers.go:340-366`), and the commit wrapper turns any recorded error into a 503 for the whole list (`pkg/api/commit.go:111-115`). So an authorisation failure on another install makes `/installs` fail. It does not block `InstallSummary` for the requested install, which never asks about the other one.
+
+The other choice, endpoint-wide failure equivalence, would make every summary read evaluate all installs. That is open question 8.
 
 The result types exist and are exported: `InstallSummary` (`pkg/api/types.go:16`), `FindingRow` and `FindingDetail` (`pkg/api/diag_types.go:13`, `:29`), `RouteDetail` (`pkg/api/explore_types.go:424`).
 
@@ -267,7 +274,7 @@ None. No check, no watch, no computed view changes. A `Reader` call costs what t
 2. **Production SAR comparison.** Over one fake checker, `sar.Authorizer` and the adapter on an `Authority` backed by that checker give the same answer to every question. Cases: unmapped kinds, names over 253 bytes, namespaced refs with an empty or overlong namespace, and cluster-scoped kinds with and without a namespace. A run of the equivalence table with `sar.Authorizer` serving the API gives the same bodies. Failures are injected on one permission question, not by call count: the checker fails `list` of HTTPRoutes in a namespace that holds a reachable route. SAR batches, caches and orders its questions differently from the adapter, so a call count would hit different questions. Each run, HTTP and `Reader` alike, gets a fresh checker and a fresh SAR cache. A third-call failure stays as an adapter-only test that no partial result comes back.
 3. **Round trip.** Three separate assertions:
    1. **Reader round trip.** For every `Reader` result over every fixture of criterion 1, the shared builder's result encoded by `encodeResult` equals, byte for byte, that result decoded by the `Reader` and encoded again. This catches a lossy decoder.
-   2. **Reader against HTTP.** Each `Reader` result is compared with the HTTP body after the test normalises the HTTP side: it picks the install's entry from `/installs`, joins the `/findings` pages into one list of rows, and joins the affected pages of `/findings/{id}` into one page with empty cursors. Normalisation works on the raw JSON with a generic decoder (`json.Decoder` with `UseNumber` into `any`, then re-encoded with sorted keys). It never calls the `Reader`'s evidence decoder, so a lossy decoder cannot make both sides agree.
+   2. **Reader against HTTP.** Both sides get the same generic canonicalisation: the raw JSON is decoded with `json.Decoder` and `UseNumber` into `any`, then re-encoded with sorted keys. The `Reader` side is the `encodeResult` bytes of its result. Only the HTTP side gets envelope extraction and page reconstruction first: it picks the install's entry from `/installs`, joins the `/findings` pages into one list of rows, and joins the affected pages of `/findings/{id}` into one page with empty cursors. The canonical bytes of the two sides must be equal. Canonicalisation never calls the `Reader`'s evidence decoder, so a lossy decoder cannot make both sides agree. Assertions 1 and 3 stay literal byte comparisons.
    3. **Direct body equality.** Route detail, and finding detail with at most one affected page, need no normalisation. Their `Reader` result, encoded by `encodeResult`, equals the HTTP body byte for byte.
    - Evidence: one fixture per evidence kind, each run through `FindingDetail` and assertions 1 to 3. That is the eleven `health` kinds, the three API kinds (`XDSEvidence`, `RuleEvidence`, `ConflictEvidence`), a `RawEvidence` with an unknown kind, and a custom Go evidence type with its own unknown kind, which comes back as `RawEvidence` with the same bytes.
    - Reused kind (unsupported, rule 4 of §4.3): a custom Go evidence type that emits `{"kind":"process",…}` with one extra field. The `Reader` returns `*health.ProcessEvidence` without the extra field, and the HTTP body still carries it. The test asserts exactly this documented loss.
@@ -285,6 +292,7 @@ None. No check, no watch, no computed view changes. A `Reader` call costs what t
    - A route in a hidden namespace is `ErrNotFound`. A finding on a hidden object is absent from `Findings` and `ErrNotFound` from `FindingDetail`. Names that only derived data could reveal (affected entries, evidence routes) appear nowhere in the Go value.
 8. **Isolation.** A `Reader` call inside an HTTP handler with the request's context leaves the outer request's audit subject, denial flag, check count and error unchanged. Many `Reader` calls on goroutines that share one context pass under `-race`.
 9. **Errors.** An authority error is returned wrapped, never a partial result, and the API answers 503 for the same authority. A nil or unsynced publication is `ErrNotSynced`.
+   - Two installs: install A's controller Deployment is in namespace `a`, install B's in namespace `b`. The authority allows the reads in `a`, denies the full read, and fails when asked to list Deployments in `b`. `/installs` answers 503. `InstallSummary` for A succeeds and equals A's entry in `/installs` under an authority that answers that question with a deny instead of an error. `InstallSummary` for B returns the authority error and no result.
 10. **Full-read set (`pkg/auth/sar`).** `NewKinds` keeps the order and key of today's `All` and drops watched kinds the catalog knows are no longer served. With a nil catalog, `All` does not panic and keeps every kind. The `pkg/app` tests of `sarKinds` move along.
 11. **Audit.** `EmitSync` writes the same line as `Run` for the same stamped record. It works with `Run` never started. It fills the request ID from the context and keeps a caller's time, ID and server. Concurrent `EmitSync` and `Emit` under a running `Run` give whole lines only, under `-race`. After `Run` returns, `EmitSync` returns `ErrStopped`, writes nothing and counts a drop. A failing writer returns its error and counts a drop. A disabled level returns `ErrLevelDisabled`. `Emit`'s tests pass unchanged.
 12. **Shutdown during a blocked synchronous write.** Deterministic, with a sink that blocks on a channel:
@@ -346,4 +354,5 @@ Recommendation: these seams ship alone as `v0.11.0`, and Phase 9 becomes `v0.12.
 5. **"Basis" and "withheld reason" in the finding detail.** The API's finding detail has no basis field and no reason code. It has `Restricted`, `EvidenceRestricted`, the restricted detail text, and the fix's `Basis` text. The design returns exactly that. Is that enough?
 6. **Names.** `Reader`, `MayGet`/`MayList`/`MayReadAll`, `internal/authref`, or other names?
 7. **Named-get scan.** Should `NewReader` take the scan setting, so the adapter can match a server run with `--authz-named-get-scan`?
-8. **Numbers in `any` fields.** Closed: accepted in round 4. `FilterDTO.Config` holds `json.Number` in `Reader` results, documented in its doc comment (§4.3).
+8. **Failure scope.** Accept per-operation failure scope (recommended), or require endpoint-wide failure equivalence, which means evaluating all installs on every summary read?
+9. **Numbers in `any` fields.** Closed: accepted in round 4. `FilterDTO.Config` holds `json.Number` in `Reader` results, documented in its doc comment (§4.3).
