@@ -1,6 +1,6 @@
 # Snellius — Roadmap
 
-**Last updated:** 2026-11-22
+**Last updated:** 2026-12-23
 
 **Program:** [kgateway-tooling program.md](https://github.com/DuncanDoyle/kgateway-tooling/blob/main/program.md)
 
@@ -42,7 +42,9 @@ These apply to every phase. A phase design that breaks one needs a `decisions.md
    - Dense tables stay usable at 1000s of rows.
 
 ## Phases
-Phases 4 and 5 were inserted on 2026-11-07 (D-061); the old Phases 4–11 became 6–13. Phase 7 was inserted on 2026-11-14 (D-084); the old Phases 7–13 are now 8–14. Closed records keep the old numbers; D-061 and D-084 map them.
+Phases 4 and 5 were inserted on 2026-11-07 (D-061); the old Phases 4–11 became 6–13. Phase 7 was inserted on 2026-11-14 (D-084); the old Phases 7–13 are now 8–14. Closed records keep the old numbers; D-061 and D-084 map them. Phase 14 (AI-Assisted Diagnosis) is removed: AI integration lives in downstream builds (D-170).
+
+Order after Phase 9: bundle mode (E16), then Phases 10–13.
 
 
 ### Phase 1 — Foundation & Overview
@@ -75,7 +77,7 @@ It also delivers the build foundation: the Go binary with the embedded SPA, a co
 - xDS rejects (NACKs) per gateway;
 - controller and proxy pod health.
 - "Pod health" is "process health": restarts and readiness come from the provider (D-016).
-- A deterministic **suggested fix** where the evidence leaves exactly one correct change, such as the missing ReferenceGrant as YAML. No model: this is the first layer of AI-assisted diagnosis (Phase 14).
+- A deterministic **suggested fix** where the evidence leaves exactly one correct change, such as the missing ReferenceGrant as YAML. No model.
 
 Open design question (raised 2026-10-28, decide during Phase 3 planning): should the engine move from full recomputes to incremental ones, for example with Istio's KRT collections, which kgateway itself uses? The gain is cheaper recomputes as clusters and analyzers grow. Phase 2 ended near its CPU budget, at 104–125 ms per full recompute on CI. The costs are a heavy, unversioned dependency, harder per-request consistency, and no reuse of kgateway's own code, because Go cannot link kgateway 2.3 and 2.4 into one binary. Before deciding, spike view A as KRT collections and measure CPU and memory against the current engine on the Large tier. Decided in 3.1 (2026-11-02): keep the immutable full recompute, with per-check memoization (D-027).
 
@@ -124,9 +126,9 @@ Inserted 2026-11-14 (D-084): authentication and authorisation come before any ne
 - **Visibility everywhere:** pages, lists, counts, facets, search, the map, exports and the API follow D-085's rule; pages from before Phase 6 get the D-077 treatment.
 - **Two signals per route** (D-087): route configuration and traffic path. The traffic path reads unknown or incomplete when parts are hidden; `gateway-rejecting` and `backend-problem` move into it.
 - **Sessions:** authorization code with PKCE, server-held tokens, idle and absolute expiry, CSRF protection.
-- **Audit log:** a separate stream with a documented schema. On by default: security events, MCP calls, deliberate reads (detail, YAML, export) and list access summarised per session. Opt-in: a disclosure profile and every request.
-- **Contract for agents** (D-089): every MCP form uses the same filter and audit records. The remote MCP server follows this phase.
-- Not in scope: remote MCP, multi-cluster, a trusted-proxy identity mode (added when a user needs it), views beyond RBAC.
+- **Audit log:** a separate stream with a documented schema. On by default: security events, agent calls, deliberate reads (detail, YAML, export) and list access summarised per session. Opt-in: a disclosure profile and every request.
+- **Contract for agents** (D-170): any agent access, which downstream builds add, uses the same filter and audit records.
+- Not in scope: agent access, multi-cluster, a trusted-proxy identity mode (added when a user needs it), views beyond RBAC.
 
 ### Phase 8 — Policies & Filters
 **Status:** Complete 2026-11-25 (`phases/phase-8/phase-8-complete.md`); release `v0.9.0` pending
@@ -156,7 +158,7 @@ Rescoped 2026-11-22 (D-121): declared policy visibility. Snellius never resolves
 **Status:** library minor complete, release candidate in the gate (PR #80, `v0.10.0`); offline promotions wait on kgwctl#24; UI not started
 **Docs:** `docs/phases/bundle-library/` (library minor)
 
-Show one kgwctl support bundle in an environment with no access to the cluster (snellius#74). Owner priority (2026-11-28): right after Phase 9, before Phases 14 and 10–13.
+Show one kgwctl support bundle in an environment with no access to the cluster (snellius#74). Owner priority (2026-11-28): right after Phase 9, before Phases 10–13.
 1. **Library minor, now (D-150):** `v0.10.0`, before Phase 9, which becomes `v0.11.0`. Other Go programs build a snapshot from a bundle read through `kgwbundle`, or from plain objects, and run the engine once under the offline rules: missing or not-proven data never reads clean, and only KGWUI-005 and the controller case of 021 decide (D-157, owner 2026-12-04). Every other branch reads "could not check", and an offline install is never healthy. Convergence stays unknown (E14). Recorded and recomputed findings stay apart and are compared per finding. First consumer: kgwctl `bundle analyze` (Phase 4c.4). Also fixes snellius#79.
 2. **Offline promotions, after the writer fields:** each branch that reads "could not check" in `v0.10.0` decides in its own additive minor, with a design note and a Codex review against the requirements of design §7.3. Order:
    1. KGWUI-023 (backend endpoints);
@@ -202,7 +204,7 @@ This is an upgrade decision for the operator (D-088), covering kgateway, its Env
 2. **Release blockers.**
    1. Disclosure: opt-in, on a separate protected listener, never on the probe port. A decision under D-085 sets the boundary for machine consumers (who can read dashboards, rules, remote-write data and notifications).
    2. False recovery: a finding drops to zero only after a complete assessment. Pending and unavailable are not cleared. Tests cover lost route, ownership and endpoint inputs, stalled collection and the warm-up after a restart.
-3. **Two profiles, one engine.** The full Snellius with the metrics port on, or a headless `snellius-agent`: its own command and image, with no web assets, API, sessions, OIDC or MCP, and read-only RBAC. One Helm chart offers both profiles, never both in one release. The agent is for production clusters where the UI isn't allowed. The flow there: the agent alerts, the operator captures a `kgwctl bundle`, and opens it in Snellius bundle mode outside production (E16).
+3. **Two profiles, one engine.** The full Snellius with the metrics port on, or a headless `snellius-agent`: its own command and image, with no web assets, API, sessions, OIDC or agent access, and read-only RBAC. One Helm chart offers both profiles, never both in one release. The agent is for production clusters where the UI isn't allowed. The flow there: the agent alerts, the operator captures a `kgwctl bundle`, and opens it in Snellius bundle mode outside production (E16).
 4. **Shared runtime.** The live wiring moves out of `pkg/app` (cache start, kind discovery, pack and extension collectors, engine loop) into a runtime both entry points use. One exporter reads one published model per scrape.
 5. **One publisher per scope.** By default one profile runs. When alerting must survive UI maintenance or needs its own identity, both can run, and only the agent publishes. No leader election in v1: rollouts don't overlap, and the observation gap is documented.
 6. **Extension seam (D-003).** A downstream build can make its own headless agent with its own detectors, checks and collectors, and opts its codes into the metric catalog explicitly. The design defines what `extension.Deps` supplies without the UI.
@@ -227,38 +229,13 @@ Login and RBAC-driven visibility arrive in Phase 7. This phase adds what an appl
 - Views centred on their own namespaces: their routes, their health and their traffic paths, without the platform-wide pages.
 - A neutral authorisation story for platforms that are not plain Kubernetes RBAC is a design question (D-016).
 
-### Phase 14 — AI-Assisted Diagnosis
-**Status:** Not started
-**Sequence:** after Phase 9, before Phase 10. It keeps the last number so references to Phases 10–13 stay valid.
-**Docs:** `docs/phases/phase-14/`
-
-"Explain this problem and suggest a fix", on a finding, a Gateway or a route. It builds on three layers:
-1. Deterministic suggested fixes (Phase 3), which need no model.
-2. The MCP server milestone, which lets any agent reason over the UI's data.
-3. In this phase, an assistant inside the UI, behind a pluggable model provider. Any OpenAI-compatible endpoint works, which includes a local model, so no data has to leave the network.
-
-The evidence from Phases 6–9 (backends, policies, the route tester) is what makes its suggestions good, which is why it comes after Phase 9.
-
-**Constraints, from the product principles:**
-- Optional and off by default, behind a provider interface like the metrics backend (principle 6, D-007).
-- Read-only: suggestions are text and YAML the user applies; the UI never acts (principle 2, D-001).
-- The model sees only what the viewer may see (the `Authorizer`), and never Secret material (principle 8).
-- Every suggestion cites the evidence it rests on and is labelled as a suggestion. A model's guess about kgateway behaviour is not translation logic and is never presented as fact (principle 4).
-- Cluster text (annotations, status messages, names) is untrusted input to the model. Prompt injection can at worst produce a bad suggestion, never an action.
-
-**Design questions:** offline validation of suggested YAML (CRD schemas; a server-side dry-run needs write access); whether a kgateway debugging skill ships with the MCP server; how suggestions are evaluated before release.
-
-**Idea to design (user, 2026-11-08): the agent proposes a test request.** To confirm a hypothesis ("the 503 is the empty endpoint slice"), the assistant proposes one route-tester request (Phase 9). A human reviews it and clicks Send; the agent never sends traffic itself. Same guardrails as D-064. The response goes back to the assistant as evidence. It is one request to confirm a diagnosis, not a test run.
-
 ## Milestones outside the phase sequence
 - **Extension seam proof (after Phase 2):** runs as Phase 3 sub-phase 3.0 (2026-11-01). Besides kinds and detection, it adds the seams a downstream needs to ship a whole feature without forking: API endpoints, background collectors, check inputs, capabilities, a published shell package, in-page slots and chart extension values. `examples/downstream` uses every seam and runs in CI, so the proof is kept rather than thrown away. This validates D-003 before later phases build on it.
-- **MCP server (D-089, D-149):** one read-only tool set (installs, findings with evidence and suggested fixes, the computed views), a Snellius package, growing as later phases add API such as the route tester (Phase 9). An agent never sees more than the person or identity it acts for, and its calls are audited.
-  - **Remote MCP on Snellius (after Phase 7):** OAuth 2.1 resource server per the MCP spec, through the same `Authorizer` and audit log. For hosted agents without Kubernetes credentials, web-based AI clients, and people with SSO but no kubectl.
-- **User manual (before Phase 14, user 2026-11-06):** user-facing documentation, written before Phase 14 (AI-Assisted Diagnosis), since its suggestions point users at it. It draws on `docs/documentation-notes.md`, and includes a scalability section: what the UI watches and holds in memory per kind, why some watches are cluster-wide (Services and EndpointSlices, D-031), and measured sizing per cluster size.
+- **User manual (after Phase 9, before bundle mode UI) (proposed, owner to confirm):** user-facing documentation (user, 2026-11-06). It draws on `docs/documentation-notes.md`, and includes a scalability section: what the UI watches and holds in memory per kind, why some watches are cluster-wide (Services and EndpointSlices, D-031), and measured sizing per cluster size.
 
 ## Deferred / out of roadmap
 - **Pre-apply "what-if" analysis of pasted YAML** (like gwctl `analyze -f`). Valuable, but write-path adjacent; revisit after Phase 9.
-- **A kgateway CLI** is now a planned separate project. It imports `pkg/cache` and `pkg/engine` for a one-shot load (edge E2) and the Phase 3.3 analyzer as a package (edge E3). The MCP server milestone covers part of this need.
+- **A kgateway CLI** is now a planned separate project. It imports `pkg/cache` and `pkg/engine` for a one-shot load (edge E2) and the Phase 3.3 analyzer as a package (edge E3).
 - **A Headlamp plugin.** It would be a second surface; one surface comes first.
 - **A support-bundle export.** Revisit after Phase 12.
 - **Proxy endpoint view** (#35, D-069). Per-proxy endpoints, health and drift against Kubernetes and the controller, opt-in. After GA; needs an upstream kgateway option for read-only `/clusters`.

@@ -1446,7 +1446,7 @@ Measured on the reference machine, 5 runs per world:
 **Alternatives:** A second app with an app switcher, or one nav section per module: moves the overload instead of removing it; split only when audience, workflow or security boundary really differs.
 
 ## D-089 — Agents: local MCP in kgwctl first, remote MCP after Phase 7 (2026-11-14, roadmap)
-**Status:** accepted (user, 2026-11-14)
+**Status:** accepted (user, 2026-11-14). Points 2 and 3 are superseded by D-170.
 
 **Decision:**
 1. Every MCP form shares one tool set over the same Go packages and follows D-085: an agent never sees more than the person or identity it acts for, and its calls are audited.
@@ -1889,7 +1889,7 @@ Measured on the reference machine, 5 runs per world:
 **Consequences:** Ships as `v0.9.2`, before Phase 9. Core pages stop using the two-column layout; `DetailColumns` stays exported for downstream builds. The Runtime group is where xdsview information lands in later phases. The Phase 9 branch uses D-139 … D-147, so this entry takes D-148.
 
 ## D-149 — The local MCP host is a downstream CLI build; remote MCP no longer waits for it (2026-11-29, roadmap, amends D-089)
-**Status:** accepted (user, 2026-11-29)
+**Status:** accepted (user, 2026-11-29). Superseded by D-170.
 
 **Context:** D-089 put the local stdio MCP in kgwctl, before the remote MCP on Snellius. The program's edge E10 and kgwctl D-023 put the local stdio host in a downstream CLI build on kgwctl `pkg/cli` instead.
 
@@ -2039,3 +2039,19 @@ Measured on the reference machine, 5 runs per world:
 **Consequences:** `v0.10.0` waits for B.1 and its review. Valid captures with unrelated gaps decide again.
 
 **Amendment (owner, 2026-12-05):** the rejection crosses from frombundle to `offline.Run` as exported API: `offline.Rejection`, `offline.Domain` and `Input.Rejections` join the tagged contract (design §4.1, §6.4.6). Adapters that rebuild an `Input` must keep `Rejections`.
+
+## D-170 — AI integration lives in downstream builds (2026-12-04, roadmap, supersedes D-149 and D-089 points 2 and 3)
+**Status:** accepted (owner, 2026-12-04)
+
+**Context:** D-089 planned a shared read-only MCP tool set, a local stdio MCP and a remote MCP on the Snellius server. D-149 moved the local stdio host to a downstream CLI build. The roadmap also had Phase 14, AI-Assisted Diagnosis, with the idea that an agent proposes a test request. The owner decided on 2026-12-04 that all AI integration is downstream for now.
+
+**Decision:**
+1. The shared read-only tool set, the remote MCP server (OAuth 2.1) and AI-assisted diagnosis (Phase 14, including "the agent proposes a test request") move to downstream builds. Public Snellius ships no MCP host and no model provider.
+2. Public Snellius keeps what agent access builds on:
+   - the Phase 7 visibility and audit contract: an agent sees no more than the person or identity it acts for, and its calls are audited (principle 9, D-085).
+   - the extension seams (D-003) and the `pkg/` APIs.
+3. A downstream build adds agent access on those seams. A seam it lacks comes back to Snellius as a normal request.
+4. Deterministic suggested fixes (Phase 3) stay in public Snellius. They need no model.
+5. This entry supersedes D-089 points 2 and 3, and D-149. D-089 point 1 (one tool set, D-085 rules) becomes a rule for downstream builds, still backed by the public audit contract. D-089 point 4 (kgwctl stays on kubeconfig) stands.
+
+**Consequences:** The roadmap drops Phase 14 and the MCP server milestone. After Phase 9 come bundle mode (E16), then Phases 10–13. The program's edge E10 becomes "agent access in downstream builds", with this contract and the seams as the provider. Public docs say "downstream builds" and never name a downstream product. Open branches use D-161 … D-169, so this entry takes D-170.
