@@ -1,6 +1,6 @@
 # API seams (S5r, S8): Design
 
-**Status:** r4, proposed. r4 applies the owner's decision of 2026-12-23: the `Reader`'s Go values come from a JSON round trip through the API's own encoding (§4.3). It replaces r3's per-field copying and so settles review round 3 (`reviews/design-codex-r3.md`). r3 took round 2, r2 took round 1 (triage at the end of each review). The owner decides D-171, D-172 and §15.
+**Status:** r5, proposed. r5 takes the three round 4 findings of `reviews/design-codex-r4.md`. r4 applies the owner's decision of 2026-12-23: the `Reader`'s Go values come from a JSON round trip through the API's own encoding (§4.3). It replaces r3's per-field copying and so settles review round 3 (`reviews/design-codex-r3.md`). r3 took round 2, r2 took round 1 (triage at the end of each review). The owner decides D-171, D-172 and §15.
 **Date:** 2026-12-23
 **Base:** `49ad5f0` (tag `v0.10.0`, the design adds no code)
 **Ships as:** a new-export minor (§13, open question 1)
@@ -100,7 +100,8 @@ The adapter's lookup is built from the publication's served kinds plus the core 
 // Reader returns what the API shows one caller, for a program that holds a publication itself.
 // Each call may use a different, independently built publication. It is safe for concurrent use.
 // Each result is the API's JSON for the same caller, decoded into a fresh value, so it
-// holds only what the API sends and shares no memory with the publication.
+// holds only what the API sends and shares no memory with the publication. Evidence is
+// decoded by its wire kind: a custom evidence type that reuses a known kind loses its extra fields.
 // It matches the API for authorities that Authority can express. A server that narrows SAR
 // with a per-object policy (Narrowed) shows less, unless the Authority applies that policy too.
 type Reader struct{ h *handler }
@@ -134,15 +135,22 @@ What each read returns:
 - **FindingDetail:** what `/findings/{id}` returns: the row, evidence, the suggested fix, next steps and every visible affected object in one page (`Next` and `Prev` empty).
 - **RouteDetail:** what `/routes/{group}/{kind}/{ns}/{name}` returns, with config and path signals, per-backend state and policy relations (`pkg/api/details.go:509`).
 
-**Go values through the API's JSON (owner decision 2026-12-23).** Each read builds its result with the shared builder the handler uses (§5). It then encodes that result exactly as the API writes it: `json.NewEncoder(&buf).Encode(v)`, the call `writeJSON` makes (`pkg/api/handlers.go:168-173`). One unexported `encodeResult` holds that call, and `writeJSON` uses it too, so the two cannot drift, default options, HTML escaping on. It decodes the bytes into a fresh value of the exported result type and returns that value. The bytes are dropped.
+**Go values through the API's JSON (owner decision 2026-12-23).** Each read builds its result with the shared builder the handler uses (§5). It then encodes that result exactly as the API writes it: `json.NewEncoder(&buf).Encode(v)`, the call `writeJSON` makes (`pkg/api/handlers.go:168-173`), with default options and HTML escaping on. One unexported `encodeResult` holds that call, and `writeJSON` uses it too, so the two cannot drift. It decodes the bytes into a zero-valued, fresh value of the exported result type and returns that value. The bytes are dropped.
 
 So the caller gets what the HTTP API sends, by construction:
 - Fields kept off the wire by `json:"-"`, such as `EndpointsEvidence.Routes` (`pkg/health/evidence.go:277`) and `RefsEvidence.Group` (`pkg/health/own/evidence.go:93`), decode to zero values.
-- Every slice is freshly allocated at the decoded length, so capacity says nothing about hidden entries.
+- Every slice is allocated by the decoder from the visible JSON. Its storage and capacity are independent of hidden source entries. The decoder's ordinary growth may leave spare capacity, which depends only on the visible data. There is no clipping pass.
 - For an `omitempty` field, an absent collection and a fully hidden one both decode to nil, as both are absent on the wire.
 - Nothing is shared with the publication: pointers, slices, maps and raw bytes are all new.
 
-The decoder uses `UseNumber`. Values in `any` fields, today only `FilterDTO.Config` (`pkg/api/explore_types.go:512`), then hold `json.Number`, and integers above 2^53 keep their digits. The doc comment of `FilterDTO.Config` says so.
+The decoder uses `UseNumber`. Values in `any` fields, today only `FilterDTO.Config` (`pkg/api/explore_types.go:512`), then hold `json.Number`, and integers above 2^53 keep their digits. The exported doc comment of `FilterDTO.Config` becomes:
+
+```go
+// Config is the filter as written. In a Reader result its values have the types
+// encoding/json gives with UseNumber: numbers are json.Number (exact digits),
+// objects map[string]any, arrays []any, and strings, booleans and null as usual.
+Config map[string]any `json:"config,omitempty"`
+```
 
 **Do the result types decode from their own JSON?** Checked by reading the code at `49ad5f0`:
 
@@ -153,9 +161,15 @@ The decoder uses `UseNumber`. Values in `any` fields, today only `FilterDTO.Conf
 | `FindingDetail.Evidence` (`health.Evidence` interface) | yes | `(*FindingDetail).UnmarshalJSON` (`pkg/api/diagnostics.go:134`) calls `decodeEvidence` (`:114`), which uses `health.DecodeEvidence` (`pkg/health/evidence.go:305`) |
 | `*api.XDSEvidence`, `*api.RuleEvidence`, `*api.ConflictEvidence` | yes | `decodeEvidence` maps their kinds to these types. Each embeds an unexported struct (`xdsPlain`, `rulePlain`, `conflictPlain`, `pkg/api/diagnostics.go:40-101`). `encoding/json` decodes into an embedded unexported non-pointer struct and lets the outer `RecentlyChanged`, `Policy` and `Others` win, so a round trip keeps the bytes. Checked with a scratch program outside the repo. |
 | the eleven `health` evidence kinds (`pkg/health/evidence.go:316-347`) | yes | plain structs. Their `MarshalJSON` only adds the kind tag, which decoding ignores. |
-| evidence of any other Go type | yes, as `*health.RawEvidence` | `DecodeEvidence` keeps unknown kinds as raw bytes (`:350`), and `RawEvidence.MarshalJSON` returns them (`:302`). The bytes are already compact and escaped by the first encode, so a re-encode is identical. |
+| evidence with an unknown wire kind | yes, as `*health.RawEvidence` | `DecodeEvidence` keeps unknown kinds as raw bytes (`:350`), and `RawEvidence.MarshalJSON` returns them (`:302`). The bytes are already compact and escaped by the first encode, so a re-encode is identical. |
 
 No type fails to decode today, so no decoder is added and no evidence type is withheld. Criterion 3 keeps this true: a new type that does not round trip fails it.
+
+**The evidence contract, by wire kind and schema.** The decoder never sees the Go type that produced the JSON. It dispatches on the `kind` field alone (`pkg/health/evidence.go:305-350`, `pkg/api/diagnostics.go:114-130`). So the contract is about the wire:
+1. A recognised kind (the eleven `health` kinds) is decoded with that kind's existing schema: the `health` type, or the API's converted type for `xds-rejects`, `rule-replaced` and `listener-conflict`.
+2. An unknown string kind keeps its raw payload as `*health.RawEvidence`.
+3. A representation that fails to decode, such as a non-string `kind` or a field of the wrong JSON type, returns `ErrEncoding` and no result.
+4. **Unsupported:** a custom Go evidence type that reuses a recognised kind and adds fields. It decodes as the recognised type, and its extra fields are not kept. The `Reader` does not detect this. A custom type must use its own kind to have its payload kept. The `Reader` doc comment says so. The existing decoder stays as it is.
 
 **Errors.** An encode or decode error returns the error and no result. It is a bug, not a permission answer, so it is wrapped as `ErrEncoding`, which the `Reader` exports for `errors.Is`.
 
@@ -251,9 +265,13 @@ None. No check, no watch, no computed view changes. A `Reader` call costs what t
 
 1. **Equivalence (`pkg/api/library_test.go`).** For each world of the golden cases (`pkg/api/golden_test.go:61`, `:96`, `:120`) and the secure rule worlds (`pkg/api/rule_test.go:191`), and for each authority in a table, serve the API with `WithSecureMode()` and the adapter as its `Authorizer`. Compare the JSON of each `Reader` result with the API body for the same caller: `/installs` entry, all `/findings` pages joined, `/findings/{id}` with all affected pages joined, and `/routes/…`. The table has five rows: full read, list in one namespace only, get by name only on one route, nothing, and an authority that fails on one named question (criterion 2).
 2. **Production SAR comparison.** Over one fake checker, `sar.Authorizer` and the adapter on an `Authority` backed by that checker give the same answer to every question. Cases: unmapped kinds, names over 253 bytes, namespaced refs with an empty or overlong namespace, and cluster-scoped kinds with and without a namespace. A run of the equivalence table with `sar.Authorizer` serving the API gives the same bodies. Failures are injected on one permission question, not by call count: the checker fails `list` of HTTPRoutes in a namespace that holds a reachable route. SAR batches, caches and orders its questions differently from the adapter, so a call count would hit different questions. Each run, HTTP and `Reader` alike, gets a fresh checker and a fresh SAR cache. A third-call failure stays as an adapter-only test that no partial result comes back.
-3. **Round trip.**
-   - Re-encode: for every `Reader` result over every fixture of criterion 1, the decoded value encodes to the same bytes the API wrote for that caller.
-   - Evidence: one fixture per evidence kind, each run through `FindingDetail`. That is the eleven `health` kinds, the three API kinds (`XDSEvidence`, `RuleEvidence`, `ConflictEvidence`), a `RawEvidence` with an unknown kind, and a custom Go evidence type unknown to the decoder, which comes back as `RawEvidence`. Each re-encodes to the API's bytes.
+3. **Round trip.** Three separate assertions:
+   1. **Reader round trip.** For every `Reader` result over every fixture of criterion 1, the shared builder's result encoded by `encodeResult` equals, byte for byte, that result decoded by the `Reader` and encoded again. This catches a lossy decoder.
+   2. **Reader against HTTP.** Each `Reader` result is compared with the HTTP body after the test normalises the HTTP side: it picks the install's entry from `/installs`, joins the `/findings` pages into one list of rows, and joins the affected pages of `/findings/{id}` into one page with empty cursors. Normalisation works on the raw JSON with a generic decoder (`json.Decoder` with `UseNumber` into `any`, then re-encoded with sorted keys). It never calls the `Reader`'s evidence decoder, so a lossy decoder cannot make both sides agree.
+   3. **Direct body equality.** Route detail, and finding detail with at most one affected page, need no normalisation. Their `Reader` result, encoded by `encodeResult`, equals the HTTP body byte for byte.
+   - Evidence: one fixture per evidence kind, each run through `FindingDetail` and assertions 1 to 3. That is the eleven `health` kinds, the three API kinds (`XDSEvidence`, `RuleEvidence`, `ConflictEvidence`), a `RawEvidence` with an unknown kind, and a custom Go evidence type with its own unknown kind, which comes back as `RawEvidence` with the same bytes.
+   - Reused kind (unsupported, rule 4 of §4.3): a custom Go evidence type that emits `{"kind":"process",…}` with one extra field. The `Reader` returns `*health.ProcessEvidence` without the extra field, and the HTTP body still carries it. The test asserts exactly this documented loss.
+   - Bad representation: evidence whose `kind` is a number returns `ErrEncoding` and no result.
    - A KGWUI-023 finding on a visible Service, with a hidden route that names the port: `FindingDetail.Evidence.(*health.EndpointsEvidence).Routes` is empty, and the model's evidence still holds the route.
    - A `FilterDTO.Config` with an integer above 2^53 keeps its digits.
    - Mutation: change every reachable field of a returned `InstallSummary`, `FindingDetail` (with evidence) and `RouteDetail` (with filter config), through slices, maps and pointers. The publication and a second read are unchanged. Run it with concurrent reads under `-race`.
@@ -328,4 +346,4 @@ Recommendation: these seams ship alone as `v0.11.0`, and Phase 9 becomes `v0.12.
 5. **"Basis" and "withheld reason" in the finding detail.** The API's finding detail has no basis field and no reason code. It has `Restricted`, `EvidenceRestricted`, the restricted detail text, and the fix's `Basis` text. The design returns exactly that. Is that enough?
 6. **Names.** `Reader`, `MayGet`/`MayList`/`MayReadAll`, `internal/authref`, or other names?
 7. **Named-get scan.** Should `NewReader` take the scan setting, so the adapter can match a server run with `--authz-named-get-scan`?
-8. **Numbers in `any` fields.** The round trip decodes with `UseNumber`, so `FilterDTO.Config` holds `json.Number`, not `float64` as a plain `json.Unmarshal` gives. Exact digits are recommended. Is `json.Number` acceptable to consumers?
+8. **Numbers in `any` fields.** Closed: accepted in round 4. `FilterDTO.Config` holds `json.Number` in `Reader` results, documented in its doc comment (§4.3).
