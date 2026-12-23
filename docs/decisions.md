@@ -2047,21 +2047,24 @@ Measured on the reference machine, 5 runs per world:
 
 **Decision:**
 1. `pkg/api` exports `Authority`, with `MayGet`, `MayList` and `MayReadAll`, each taking a context. An unexported adapter answers the API's questions from it, as the SAR authoriser does with the named-get scan off.
-2. `pkg/api` exports `Reader`, built by `NewReader(opts ...HandlerOption)`, with `InstallSummary`, `Findings`, `FindingDetail` and `RouteDetail`. Each takes a publication, an install ID and an `Authority`, and returns the existing exported result type. `ErrNotSynced` and `ErrNotFound` match the API's 503 and 404. An authority error is returned, never a partial result.
-3. The handlers and the `Reader` call the same unexported functions. Only the way the view is built differs. The `Reader` builds an internal request value that carries the context and fresh authorisation state, with the secure-mode projection on.
-4. `pkg/auth/sar` exports `NewKinds(served, catalog) Kinds`, the full-read resource set moved from `pkg/app` unchanged.
-5. No exported name changes. Design: `docs/phases/api-seams/design.md`.
+2. The equivalence guarantee covers authorities that `Authority` expresses: list, named get and full read per caller. It does not cover a server that narrows SAR with a per-object policy (`api.Narrowed`, used only when a downstream build registers its own authoriser). Such a server can show less than the `Reader` shows for the same grants. An object-level veto is an open owner question.
+3. One internal package owns the reference checks and normalisation (unmapped kinds, overlong names, bad namespaces, cluster-scoped kinds). The SAR authoriser and the adapter both call it. A test comparing the adapter with `sar.Authorizer` over one fake checker is an acceptance criterion.
+4. `pkg/api` exports `Reader`, built by `NewReader(opts ...HandlerOption)`, with `InstallSummary`, `Findings`, `FindingDetail` and `RouteDetail`. Each takes a publication, an install ID and an `Authority`, and returns the existing exported result type. `ErrNotSynced` and `ErrNotFound` match the API's 503 and 404. An authority error is returned, never a partial result.
+5. Results are safe as Go values, not only as JSON. Evidence conversion copies every evidence value and clears fields kept off the wire only by `json:"-"` (`EndpointsEvidence.Routes`, `RefsEvidence.Group` and `.Unknown`).
+6. The handlers and the `Reader` call the same unexported functions, including the route-kind gate, the finding row loop and the affected-object selection. Only the way the view is built differs. The view takes its authorisation state and an optional audit observer as explicit arguments. The `Reader` passes fresh state and no observer, so it never touches an enclosing request's bookkeeping.
+7. `pkg/auth/sar` exports `NewKinds(served, catalog) Kinds`, the full-read resource set moved from `pkg/app`. A nil catalog acts as the zero catalog.
+8. No exported name changes. Design: `docs/phases/api-seams/design.md` (r2).
 
-**Alternatives:** change `Authorizer` to take a context instead of a request (rejected: it breaks every implementer). Copy the filtering into a library package (rejected: two paths drift, and a drift shows more than the API). Export `view` (rejected: far larger surface).
+**Alternatives:** change `Authorizer` to take a context instead of a request (rejected: it breaks every implementer). Copy the filtering into a library package (rejected: two paths drift, and a drift shows more than the API). Export `view` (rejected: far larger surface). Add an object-level veto now (deferred to the owner: the public build never narrows, and it adds a second interface).
 
-**Consequences:** The four result types become a library contract as well as wire output. The library offers secure-mode results only, and asks list questions one at a time. An equivalence test holds the library and the API to the same output for the same caller.
+**Consequences:** The four result types become a library contract as well as wire output, and a new `json:"-"` field in them needs a Go-value review. The library offers secure-mode results only, and asks list questions one at a time. An equivalence test holds the library and the API to the same output for the same caller, and a second test holds the adapter to the production SAR authoriser.
 
 ## D-172 — Synchronous audit write (S8) (2026-12-23, API seams design)
 **Status:** proposed (owner to confirm)
 
 **Context:** A program that must know an audit record reached its sink cannot use `(*Logger).Emit`. It queues without blocking and drops on a full queue or a stopped writer. The schema 1 encoder `attrs` is unexported.
 
-**Decision:** `pkg/audit` exports `(*Logger).EmitSync(ctx, rec) error`. It stamps the record as `Emit` does, writes it now through the logger's own handler and encoding, and returns the sink's error. A level that is off writes nothing and returns the new `ErrLevelDisabled`. `write` and `EmitSync` share one unexported write function, so the counters and the encoding stay the same. `Emit`, `Summarize` and `Collapse` do not change.
+**Decision:** `pkg/audit` exports `(*Logger).EmitSync(ctx, rec) error`. It stamps the record as `Emit` does, writes it now through the logger's own handler and encoding, and returns the sink's error. A level that is off writes nothing and returns the new `ErrLevelDisabled`. It works before `Run` starts. Once `Run` has stopped, it writes nothing and returns the new `ErrStopped`, because the owner may then close the writer. `Run` waits for a synchronous write in progress before it returns, through a mutex that `Emit` never takes. `write` and `EmitSync` share one unexported write function, so the counters and the encoding stay the same. `Emit`, `Summarize` and `Collapse` do not change.
 
 **Alternatives:** export `attrs` or an `Encode(io.Writer, Record)` function (rejected: a second writer outside the logger would bypass its counters and server name). Give `Emit` an error result (rejected: breaks callers and the non-blocking rule).
 
