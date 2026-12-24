@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -416,9 +417,36 @@ func TestEmitSyncWhileDraining(t *testing.T) {
 	}
 }
 
+// sinkWriter is a sink with no lock of its own: overlapping Writes set overlap
+// and race with the buffer, and a Write after Close is counted and fails.
+type sinkWriter struct {
+	b          bytes.Buffer
+	inflight   atomic.Int32
+	overlap    atomic.Bool
+	closed     atomic.Bool
+	afterClose atomic.Int32
+}
+
+var errSinkClosed = errors.New("sink closed")
+
+func (s *sinkWriter) Write(p []byte) (int, error) {
+	if s.closed.Load() {
+		s.afterClose.Add(1)
+		return 0, errSinkClosed
+	}
+	if s.inflight.Add(1) > 1 {
+		s.overlap.Store(true)
+	}
+	defer s.inflight.Add(-1)
+	runtime.Gosched()
+	return s.b.Write(p)
+}
+
+func (s *sinkWriter) Close() { s.closed.Store(true) }
+
 func TestEmitSyncConcurrentWithEmit(t *testing.T) {
 	const workers, each = 8, 50
-	var buf syncBuf
+	var buf sinkWriter
 	l := New(&buf, levels(t, ""), nil, WithBuffer(workers*each))
 	cancel, done := startRun(l)
 	var wg sync.WaitGroup
@@ -447,8 +475,11 @@ func TestEmitSyncConcurrentWithEmit(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if buf.overlap.Load() {
+		t.Fatal("two writes reached the sink at once")
+	}
 	seen := map[string]int{}
-	for _, m := range lines(t, buf.String()) {
+	for _, m := range lines(t, buf.b.String()) {
 		seen[m["id"].(string)]++
 	}
 	for g := range workers {
@@ -481,9 +512,11 @@ func TestEmitSyncAfterStop(t *testing.T) {
 
 func TestEmitSyncWriterError(t *testing.T) {
 	reg := obs.NewRegistry()
-	l := New(failWriter{}, levels(t, ""), reg)
+	var sink sinkWriter
+	sink.Close()
+	l := New(&sink, levels(t, ""), reg)
 	err := l.EmitSync(context.Background(), stampedRecord())
-	if err == nil || err.Error() != "sink closed" {
+	if !errors.Is(err, errSinkClosed) {
 		t.Fatalf("err %v, want the sink's error", err)
 	}
 	if w, d := written(reg, LevelSecurity), dropped(reg, LevelSecurity); w != "0" || d != "1" {
@@ -525,8 +558,33 @@ func TestEmitSyncHoldsSyncMu(t *testing.T) {
 	}
 }
 
-func TestEmitSyncBlockedShutdown(t *testing.T) {
+// Emit stays non-blocking while a synchronous write is stuck in the sink.
+func TestEmitWhileSyncBlocked(t *testing.T) {
 	var buf syncBuf
+	l := New(&buf, levels(t, ""), nil)
+	gate := newGate(l, "block")
+	syncDone := make(chan error, 1)
+	go func() { syncDone <- l.EmitSync(context.Background(), Record{Level: LevelSecurity, Action: "block"}) }()
+	<-gate.entered
+
+	emitted := make(chan struct{})
+	go func() { l.Emit(context.Background(), Record{Level: LevelSecurity, Action: "x"}); close(emitted) }()
+	waitFor(t, "Emit did not return while a synchronous write was blocked", func() bool {
+		select {
+		case <-emitted:
+			return true
+		default:
+			return false
+		}
+	})
+	close(gate.release)
+	if err := <-syncDone; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEmitSyncBlockedShutdown(t *testing.T) {
+	var buf sinkWriter
 	l := New(&buf, levels(t, ""), nil)
 	gate := newGate(l, "block")
 	cancel, runDone := startRun(l)
@@ -548,12 +606,13 @@ func TestEmitSyncBlockedShutdown(t *testing.T) {
 	}
 	<-runDone
 
+	buf.Close()
 	calls := gate.calls.Load()
 	if err := l.EmitSync(context.Background(), Record{Level: LevelSecurity, Action: "late"}); !errors.Is(err, ErrStopped) {
 		t.Fatalf("err %v, want ErrStopped", err)
 	}
-	if gate.calls.Load() != calls {
-		t.Fatal("a stopped logger touched the sink")
+	if gate.calls.Load() != calls || buf.afterClose.Load() != 0 {
+		t.Fatal("a stopped logger touched the closed sink")
 	}
 	if err := l.EmitSync(context.Background(), Record{Level: LevelRequests, Action: "late"}); !errors.Is(err, ErrLevelDisabled) {
 		t.Fatalf("err %v, want ErrLevelDisabled", err)
