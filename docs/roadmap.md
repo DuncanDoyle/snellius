@@ -142,6 +142,7 @@ Rescoped 2026-11-22 (D-121): declared policy visibility. Snellius never resolves
 ### Phase 9 — Search & Route Tester
 **Status:** Not started
 **Docs:** `docs/phases/phase-9/`
+**Version:** `v0.12.0`. The API seams for #97 and #98 ship first as `v0.11.0` (D-171, D-172, `docs/phases/api-seams/`; owner 2026-12-24).
 
 - Search across 100s of hostnames and 1000s of paths.
 - "Why does this request go here?": given a host, path, method and headers, show the winning listener, route and rule, and its backends.
@@ -157,7 +158,7 @@ Rescoped 2026-11-22 (D-121): declared policy visibility. Snellius never resolves
 **Docs:** `docs/phases/bundle-library/` (library minor)
 
 Show one kgwctl support bundle in an environment with no access to the cluster (snellius#74). Owner priority (2026-11-28): right after Phase 9, before Phases 14 and 10–13.
-1. **Library minor, now (D-150):** `v0.10.0`, before Phase 9, which becomes `v0.11.0`. Other Go programs build a snapshot from a bundle read through `kgwbundle`, or from plain objects, and run the engine once under the offline rules: missing or not-proven data never reads clean, and only KGWUI-005 and the controller case of 021 decide (D-157, owner 2026-12-04). Every other branch reads "could not check", and an offline install is never healthy. Convergence stays unknown (E14). Recorded and recomputed findings stay apart and are compared per finding. First consumer: kgwctl `bundle analyze` (Phase 4c.4). Also fixes snellius#79.
+1. **Library minor, now (D-150):** `v0.10.0`, before Phase 9, which becomes `v0.11.0` (now `v0.12.0`, after the API seams minor). Other Go programs build a snapshot from a bundle read through `kgwbundle`, or from plain objects, and run the engine once under the offline rules: missing or not-proven data never reads clean, and only KGWUI-005 and the controller case of 021 decide (D-157, owner 2026-12-04). Every other branch reads "could not check", and an offline install is never healthy. Convergence stays unknown (E14). Recorded and recomputed findings stay apart and are compared per finding. First consumer: kgwctl `bundle analyze` (Phase 4c.4). Also fixes snellius#79.
 2. **Offline promotions, after the writer fields:** each branch that reads "could not check" in `v0.10.0` decides in its own additive minor, with a design note and a Codex review against the requirements of design §7.3. Order:
    1. KGWUI-023 (backend endpoints);
    2. KGWUI-004 (watched namespaces);

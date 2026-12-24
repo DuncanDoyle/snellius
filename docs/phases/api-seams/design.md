@@ -1,6 +1,6 @@
 # API seams (S5r, S8): Design
 
-**Status:** r7, approved by the owner on 2026-12-24, with the recommended answer to each question in §15. r7 takes the two round 6 findings of `reviews/design-codex-r6.md`. r6 took round 5, r5 took round 4. r4 applies the owner's decision of 2026-12-23: the `Reader`'s Go values come from a JSON round trip through the API's own encoding (§4.3). It replaces r3's per-field copying and so settles review round 3 (`reviews/design-codex-r3.md`). r3 took round 2, r2 took round 1 (triage at the end of each review). The owner decides D-171, D-172 and §15.
+**Status:** r7, approved by the owner on 2026-12-24, with the recommended answer to each question in §15. Codex round 7 (`reviews/design-codex-r7.md`) approved it for implementation; its one P3 test gap is in criterion 3. r7 takes the two round 6 findings of `reviews/design-codex-r6.md`. r6 took round 5, r5 took round 4. r4 applies the owner's decision of 2026-12-23: the `Reader`'s Go values come from a JSON round trip through the API's own encoding (§4.3). It replaces r3's per-field copying and so settles review round 3 (`reviews/design-codex-r3.md`). r3 took round 2, r2 took round 1 (triage at the end of each review). The owner decides D-171, D-172 and §15.
 **Date:** 2026-12-23
 **Base:** `49ad5f0` (tag `v0.10.0`, the design adds no code)
 **Ships as:** `v0.11.0`; Phase 9 becomes `v0.12.0` (§13, owner 2026-12-24)
@@ -292,7 +292,7 @@ None. No check, no watch, no computed view changes. A `Reader` call costs what t
    - Evidence: one fixture per evidence kind, each run through `FindingDetail` and assertions 1 to 3. That is the eleven `health` kinds, the three API kinds (`XDSEvidence`, `RuleEvidence`, `ConflictEvidence`), a `RawEvidence` with an unknown kind, and a custom Go evidence type with its own unknown kind, which comes back as `RawEvidence` with the same bytes.
    - Exact kind: a custom Go evidence type that emits `{"kind":"example.test/diagnostic","Kind":"process","diagnostic":"…"}`. The `Reader` returns `*health.RawEvidence` with the same bytes as the HTTP body, not `*health.ProcessEvidence`.
    - Reused kind (unsupported, rule 4 of §4.3): a custom Go evidence type that emits `{"kind":"process",…}` with one extra field. The `Reader` returns `*health.ProcessEvidence` without the extra field, and the HTTP body still carries it. The test asserts exactly this documented loss.
-   - Bad representation: evidence whose `kind` is a number returns `ErrEncoding` and no result.
+   - Bad representation: evidence whose `kind` is a number, or JSON `null`, returns `ErrEncoding` and no result. Evidence that is `null` as a whole keeps its existing behaviour.
    - A KGWUI-023 finding on a visible Service, with a hidden route that names the port: `FindingDetail.Evidence.(*health.EndpointsEvidence).Routes` is empty, and the model's evidence still holds the route.
    - A `FilterDTO.Config` with an integer above 2^53 keeps its digits.
    - Mutation: change every reachable field of a returned `InstallSummary`, `FindingDetail` (with evidence) and `RouteDetail` (with filter config), through slices, maps and pointers. The publication and a second read are unchanged. Run it with concurrent reads under `-race`.
