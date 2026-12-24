@@ -309,13 +309,13 @@ None. No check, no watch, no computed view changes. A `Reader` call costs what t
    - Two installs: install A's controller Deployment is in namespace `a`, install B's in namespace `b`. The authority allows the reads in `a`, denies the full read, and fails when asked to list Deployments in `b`. `/installs` answers 503. `InstallSummary` for A succeeds and equals A's entry in `/installs` under an authority that answers that question with a deny instead of an error. `InstallSummary` for B returns the authority error and no result.
 10. **Full-read set (`pkg/auth/sar`).** `NewKinds` keeps the order and key of today's `All` and drops watched kinds the catalog knows are no longer served. With a nil catalog, `All` does not panic and keeps every kind. The `pkg/app` tests of `sarKinds` move along.
 11. **Audit.** `EmitSync` writes the same line as `Run` for the same stamped record. It works with `Run` never started. It fills the request ID from the context and keeps a caller's time, ID and server. Concurrent `EmitSync` and `Emit` under a running `Run` give whole lines only, under `-race`. After `Run` returns, `EmitSync` returns `ErrStopped`, writes nothing and counts a drop. A failing writer returns its error and counts a drop. A disabled level returns `ErrLevelDisabled`. `Emit`'s tests pass unchanged.
-12. **Shutdown during a blocked synchronous write.** Deterministic, with a sink that blocks on a channel:
+12. **Shutdown during a blocked synchronous write.** No production code exists only for tests (owner, 2026-12-24). The test uses a sink that blocks on a channel:
     1. Start `Run` and enter an `EmitSync` write.
-    2. Block the sink after it reports entry.
-    3. Cancel `Run`. Wait on a package-private test hook that `Run` signals when it reaches the `syncMu` barrier. Then check that `Run` has not returned.
+    2. Block the sink after it reports entry. While it is blocked, `syncMu.TryLock()` from the test fails. That part is deterministic.
+    3. Cancel `Run`. Wait until `stopped` is set (read under `mu`). Then check that `Run` does not return within a short bounded wait. A scheduler delay can make this step pass a broken implementation, but it never fails a correct one.
     4. Release the sink, and check that both `EmitSync` and `Run` finish.
     5. Close the sink, and check that a later `EmitSync` returns `ErrStopped` without touching it.
-    A disabled record on the stopped logger returns `ErrLevelDisabled`.
+    A disabled record on the stopped logger returns `ErrLevelDisabled`. The draining boundary of §4.5 is tested by a test `slog.Handler` wrapper that holds one summary record while `Run` drains: `Emit` then drops, and `EmitSync` writes.
 
 Each existing handler test and golden must pass unchanged. That shows the refactor kept the HTTP results.
 
