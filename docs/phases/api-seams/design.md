@@ -1,9 +1,9 @@
 # API seams (S5r, S8): Design
 
-**Status:** r7, proposed. r7 takes the two round 6 findings of `reviews/design-codex-r6.md`. r6 took round 5, r5 took round 4. r4 applies the owner's decision of 2026-12-23: the `Reader`'s Go values come from a JSON round trip through the API's own encoding (§4.3). It replaces r3's per-field copying and so settles review round 3 (`reviews/design-codex-r3.md`). r3 took round 2, r2 took round 1 (triage at the end of each review). The owner decides D-171, D-172 and §15.
+**Status:** r7, approved by the owner on 2026-12-24, with the recommended answer to each question in §15. r7 takes the two round 6 findings of `reviews/design-codex-r6.md`. r6 took round 5, r5 took round 4. r4 applies the owner's decision of 2026-12-23: the `Reader`'s Go values come from a JSON round trip through the API's own encoding (§4.3). It replaces r3's per-field copying and so settles review round 3 (`reviews/design-codex-r3.md`). r3 took round 2, r2 took round 1 (triage at the end of each review). The owner decides D-171, D-172 and §15.
 **Date:** 2026-12-23
 **Base:** `49ad5f0` (tag `v0.10.0`, the design adds no code)
-**Ships as:** a new-export minor (§13, open question 1)
+**Ships as:** `v0.11.0`; Phase 9 becomes `v0.12.0` (§13, owner 2026-12-24)
 **Decisions:** D-171 (S5r), D-172 (S8)
 **Code refs:** `path:line` at `49ad5f0`.
 
@@ -18,8 +18,8 @@ Two requests from programs that use Snellius as a Go library.
 ### Non-goals
 - No new endpoint, no UI change, no change to any wire format.
 - No second filtering path. The library and the HTTP handlers call the same unexported functions (§5).
-- No local-mode (D-013 restricted rows) results from the library. It runs the secure-mode projection only (open question 3).
-- No filters, sorting or paging options for the finding list in this release (open question 4).
+- No local-mode (D-013 restricted rows) results from the library. It runs the secure-mode projection only (owner, §15 question 3).
+- No filters, sorting or paging options for the finding list in this release (owner, §15 question 4).
 - No change to `Emit`. It stays non-blocking.
 
 ### Anti-goals
@@ -63,18 +63,18 @@ type Authority interface {
 
 The method names differ from `ListAuthorizer.CanList` and `FullReader.FullRead`. One type can then implement both `Authority` and the request-bound interfaces without a clash.
 
-An unexported adapter turns an `Authority` into an `Authorizer`. It answers as the production SAR authoriser does with the named-get scan off, the default (`pkg/auth/sar/authorizer.go:188`, `pkg/cli/flags.go:38`):
+An unexported adapter turns an `Authority` into an `Authorizer`. It answers as the production SAR authoriser does (`pkg/auth/sar/authorizer.go:188`). By default the named-get scan is off, as on the server (`pkg/cli/flags.go:38`). `(*Reader).WithNamedGetScan()` turns it on, to match a server run with `--authz-named-get-scan` (D-100, owner, §15 question 7):
 
 | API question | Adapter answer |
 |---|---|
-| population (`ErrAuthorizer`) | `MayList(kind, ref.Namespace)` |
+| population (`ErrAuthorizer`) | `MayList(kind, ref.Namespace)`; with the scan on, else `MayGet(ref)` |
 | named (`NamedAuthorizer`) | `MayList(kind, ref.Namespace)`, else `MayGet(ref)` |
 | list (`ListAuthorizer`) | `MayList` |
 | full read (`FullReader`) | `MayReadAll` |
 
-It implements neither `BatchAuthorizer` nor `Admitter`. The view then asks each question in turn, as it does for any authoriser without them (`pkg/api/visible.go:89`).
+The adapter implements `ListScanner` (`pkg/api/authz.go:68`) and reports the scan setting, as `sar.Authorizer` does (`pkg/auth/sar/batch.go:93`). It implements neither `BatchAuthorizer` nor `Admitter`. The view then asks each question in turn, as it does for any authoriser without them (`pkg/api/visible.go:89`).
 
-**What the guarantee covers.** The public build's secure mode uses the SAR authoriser alone. `api.Narrowed` (`pkg/api/authz.go:367`) is used only when a downstream build registers its own authoriser through `extension.WithAuthorizer` (`pkg/app/app.go:377`, `pkg/extension/extension.go:183`). Its policy can allow a list and still deny one object. `Authority` cannot express that: a `MayList` allow admits every object of that kind in that namespace. So the equivalence guarantee covers authorities the interface expresses: list, named get and full read per caller. A server that narrows with a per-object policy can show less than the `Reader` shows for the same list and get grants. D-171 states this limit. An object-level veto is open question 2.
+**What the guarantee covers.** The public build's secure mode uses the SAR authoriser alone. `api.Narrowed` (`pkg/api/authz.go:367`) is used only when a downstream build registers its own authoriser through `extension.WithAuthorizer` (`pkg/app/app.go:377`, `pkg/extension/extension.go:183`). Its policy can allow a list and still deny one object. `Authority` cannot express that: a `MayList` allow admits every object of that kind in that namespace. So the equivalence guarantee covers authorities the interface expresses: list, named get and full read per caller. A server that narrows with a per-object policy can show less than the `Reader` shows for the same list and get grants. D-171 states this limit. The owner deferred an object-level veto (§15 question 2).
 
 ### 4.2 Reference checks: one owner
 
@@ -96,7 +96,7 @@ The adapter's lookup is built from the publication's served kinds plus the core 
 
 **Prefetched population answers (corrects existing HTTP behaviour).** With production SAR, the HTTP view prefetches list answers in batches (`pkg/api/visible.go:112-159`). A prefetch turns each ref into a `ListQuery` and drops its name. `ResolveLists` checks only kind and namespace (`pkg/auth/sar/batch.go:66-76`). Then `view.member` accepts a prefetched allow directly (`pkg/api/visible.go:206-211`), without the 253-byte name check that `Authorizer.authorize` makes (`pkg/auth/sar/authorizer.go:194`). So today an object with a too-long name is admitted through a prefetched list answer, while a direct check denies it. The adapter has no batching, so the `Reader` would deny it.
 
-r7 applies the object validation consistently. `view.member` calls `authref.ObjectChecks(ref)` before it accepts a prefetched answer. That call makes the object checks a list question cannot make (today the name length). A ref that fails is denied, as a direct check denies it. **This corrects existing HTTP behaviour: a too-long object name is no longer admitted through a prefetched list answer.** It can change a projected report, for example when such a ref is in a finding's basis. It is not a release-note item unless the owner says so (open question 9).
+r7 applies the object validation consistently. `view.member` calls `authref.ObjectChecks(ref)` before it accepts a prefetched answer. That call makes the object checks a list question cannot make (today the name length). A ref that fails is denied, as a direct check denies it. **This corrects existing HTTP behaviour: a too-long object name is no longer admitted through a prefetched list answer.** It can change a projected report, for example when such a ref is in a finding's basis. The owner acknowledged it, and it is not a release-note item (§15 question 9).
 
 ### 4.3 `pkg/api`: the reads
 
@@ -113,6 +113,10 @@ type Reader struct{ h *handler }
 // NewReader takes the HandlerOptions that change results (commands, install features,
 // backend consumers, policy interpreters). It ignores HTTP-only options.
 func NewReader(opts ...HandlerOption) *Reader
+
+// WithNamedGetScan returns a copy of r whose population checks also ask MayGet for
+// an object the list denies, as a server run with --authz-named-get-scan does.
+func (r *Reader) WithNamedGetScan() *Reader
 
 func (*Reader) InstallSummary(ctx context.Context, p *engine.Published, install string, a Authority) (InstallSummary, error)
 func (*Reader) Findings(ctx context.Context, p *engine.Published, install string, a Authority) ([]FindingRow, error)
@@ -136,7 +140,7 @@ var (
 - A successful `InstallSummary` equals its entry in `/installs` whenever `/installs` succeeds for the same caller.
 - `/installs` builds every install in one view (`pkg/api/handlers.go:340-366`), and the commit wrapper turns any recorded error into a 503 for the whole list (`pkg/api/commit.go:111-115`). So an authorisation failure on another install makes `/installs` fail. It does not block `InstallSummary` for the requested install, which never asks about the other one.
 
-The other choice, endpoint-wide failure equivalence, would make every summary read evaluate all installs. That is open question 8.
+The other choice, endpoint-wide failure equivalence, would make every summary read evaluate all installs. The owner chose per-operation scope (§15 question 8).
 
 The result types exist and are exported: `InstallSummary` (`pkg/api/types.go:16`), `FindingRow` and `FindingDetail` (`pkg/api/diag_types.go:13`, `:29`), `RouteDetail` (`pkg/api/explore_types.go:424`).
 
@@ -228,7 +232,7 @@ var (
 
 ### 4.6 Name checks
 
-None of `Authority`, `MayGet`, `MayList`, `MayReadAll`, `Reader`, `NewReader`, `ErrNotSynced`, `ErrNotFound`, `ErrEncoding` exists in `pkg/api` today. `NewKinds` is new in `pkg/auth/sar`. `EmitSync`, `ErrLevelDisabled` and `ErrStopped` are new in `pkg/audit`. `Reader` shares its name with `io.Reader`, but only as `api.Reader` (open question 6).
+None of `Authority`, `MayGet`, `MayList`, `MayReadAll`, `Reader`, `NewReader`, `WithNamedGetScan`, `ErrNotSynced`, `ErrNotFound`, `ErrEncoding` exists in `pkg/api` today. `NewKinds` is new in `pkg/auth/sar`. `EmitSync`, `ErrLevelDisabled` and `ErrStopped` are new in `pkg/audit`. `Reader` shares its name with `io.Reader`, but only as `api.Reader` (the owner kept the name, §15 question 6).
 
 ## 5. One filtering path: the handler refactor
 
@@ -279,7 +283,7 @@ None. No check, no watch, no computed view changes. A `Reader` call costs what t
 ## 9. Testing (acceptance criteria)
 
 1. **Equivalence (`pkg/api/library_test.go`).** For each world of the golden cases (`pkg/api/golden_test.go:61`, `:96`, `:120`) and the secure rule worlds (`pkg/api/rule_test.go:191`), and for each authority in a table, serve the API with `WithSecureMode()` and the adapter as its `Authorizer`. Compare the JSON of each `Reader` result with the API body for the same caller: `/installs` entry, all `/findings` pages joined, `/findings/{id}` with all affected pages joined, and `/routes/…`. The table has five rows: full read, list in one namespace only, get by name only on one route, nothing, and an authority that fails on one named question (criterion 2).
-2. **Production SAR comparison.** Over one fake checker, `sar.Authorizer` and the adapter on an `Authority` backed by that checker give the same answer to every question. Cases: unmapped kinds, names over 253 bytes, namespaced refs with an empty or overlong namespace, and cluster-scoped kinds with and without a namespace. A run of the equivalence table with `sar.Authorizer` serving the API gives the same bodies. Failures are injected on one permission question, not by call count: the checker fails `list` of HTTPRoutes in a namespace that holds a reachable route. SAR batches, caches and orders its questions differently from the adapter, so a call count would hit different questions. Each run, HTTP and `Reader` alike, gets a fresh checker and a fresh SAR cache. A third-call failure stays as an adapter-only test that no partial result comes back.
+2. **Production SAR comparison.** Over one fake checker, `sar.Authorizer` and the adapter on an `Authority` backed by that checker give the same answer to every question, with the named-get scan off and on (`NamedGetScan` on one side, `WithNamedGetScan` on the other). Cases: unmapped kinds, names over 253 bytes, namespaced refs with an empty or overlong namespace, and cluster-scoped kinds with and without a namespace. A run of the equivalence table with `sar.Authorizer` serving the API gives the same bodies. Failures are injected on one permission question, not by call count: the checker fails `list` of HTTPRoutes in a namespace that holds a reachable route. SAR batches, caches and orders its questions differently from the adapter, so a call count would hit different questions. Each run, HTTP and `Reader` alike, gets a fresh checker and a fresh SAR cache. A third-call failure stays as an adapter-only test that no partial result comes back.
    - Prefetched population answer: a real projected finding fixture whose resource has a 254-byte name, in a namespace the caller may list. Production SAR serves HTTP, so the view prefetches the list answer. The finding is absent from `/findings` and from the `Reader`'s `Findings`, and both projected reports agree. A second fixture puts the overlong ref in a finding's basis.
 3. **Round trip.** Three separate assertions:
    1. **Reader round trip.** For every `Reader` result over every fixture of criterion 1, the shared builder's result encoded by `encodeResult` equals, byte for byte, that result decoded by the `Reader` and encoded again. This catches a lossy decoder.
@@ -336,7 +340,7 @@ PR 1: 2 files, about 300 lines. PR 2: about 18 files, about 1,970 lines, of whic
 
 ## 11. Releases
 
-Both seams add exported names, so they need a minor. Open question 1 asks which one.
+Both seams add exported names, so they need a minor. The owner chose `v0.11.0` (§13).
 
 ## 12. Decisions
 
@@ -345,7 +349,7 @@ Both seams add exported names, so they need a minor. Open question 1 asks which 
 
 ## 13. Version
 
-Recommendation: these seams ship alone as `v0.11.0`, and Phase 9 becomes `v0.12.0`. This is the D-150 pattern. A small library minor goes first, so its consumers do not wait for a large phase. Phase 9's design is not approved yet, and both seams can be built now. The cost is one more renumbering of Phase 9 in the roadmap and its design branch.
+Decided (owner, 2026-12-24): these seams ship alone as `v0.11.0`, and Phase 9 becomes `v0.12.0`. This is the D-150 pattern. A small library minor goes first, so its consumers do not wait for a large phase. Phase 9's design is not approved yet, and both seams can be built now. The cost is one more renumbering of Phase 9 in the roadmap and its design branch.
 
 ## 14. Risks
 
@@ -357,7 +361,20 @@ Recommendation: these seams ship alone as `v0.11.0`, and Phase 9 becomes `v0.12.
 - **No batching.** A limited authority over a large snapshot asks one question at a time. That is fine for a CLI and too slow for a server. Batching can come later as an optional interface on `Authority`.
 - **`sar` dependencies.** A program that wants only `NewKinds` imports `pkg/auth/sar`, which pulls in the Kubernetes client. A program that holds a snapshot has it already.
 
-## 15. Open questions for the owner
+## 15. Owner questions
+
+**Answered on 2026-12-24.** The owner approved the scope over the change-size limit and took the recommended answer to each question:
+1. `v0.11.0` for the seams, `v0.12.0` for Phase 9.
+2. No object-level veto in this release. D-171 limits the guarantee.
+3. Secure mode only.
+4. Every shown row in rank order, no filters.
+5. The API's existing finding-detail fields are enough.
+6. The proposed names stay.
+7. Yes: `(*Reader).WithNamedGetScan()` (§4.1, §4.3), tested in criterion 2.
+8. Per-operation failure scope.
+9. Acknowledged. Not a release-note item.
+
+The questions as they were asked:
 
 1. **Release number.** Seams as `v0.11.0` with Phase 9 as `v0.12.0` (recommended, §13), or the seams inside Phase 9's `v0.11.0`?
 2. **Object-level veto (option b of review finding 3).** Recommended: no veto in this release, and D-171 limits the guarantee (§4.1). The other option adds an optional interface that an `Authority` may also implement, answering one object as a population member or by name. The `Reader` would then build `Narrowed{Base: adapter, Policy: veto}`, the server's own path. A downstream build that registers its own authoriser narrows its HTTP results. Its Reader results are not narrowed unless its Authority applies the same policy. Does a consumer need to reproduce a narrowed downstream build now? The review suggests revisiting this with bundle mode, which plans its own authorisation model.
