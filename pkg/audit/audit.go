@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -41,7 +42,17 @@ type Logger struct {
 	closedMu sync.Mutex
 	closed   []Record
 	wake     chan struct{}
+	// syncMu is held across each EmitSync write; Run takes it to set syncStopped as its last step.
+	syncMu      sync.Mutex
+	syncStopped bool // guarded by syncMu
 }
+
+var (
+	// ErrLevelDisabled is EmitSync's answer for a record whose level is off.
+	ErrLevelDisabled = errors.New("audit level disabled")
+	// ErrStopped is EmitSync's answer once Run has stopped.
+	ErrStopped = errors.New("audit logger stopped")
+)
 
 // Option configures a Logger.
 type Option func(*Logger)
@@ -113,6 +124,27 @@ func (l *Logger) Emit(ctx context.Context, rec Record) {
 		rec.Request.ID = RequestIDFrom(ctx)
 	}
 	l.enqueue(l.stamp(rec))
+}
+
+// EmitSync writes rec now, encoded as Run writes it, and returns the sink's error.
+// It fills the time, server, ID and request ID as Emit does, keeping any the caller set.
+// It works before Run starts. After Run has stopped it writes nothing and returns ErrStopped.
+// A level that is off writes nothing and returns ErrLevelDisabled.
+func (l *Logger) EmitSync(ctx context.Context, rec Record) error {
+	if !l.Enabled(rec.Level) {
+		return ErrLevelDisabled
+	}
+	if rec.Request.ID == "" {
+		rec.Request.ID = RequestIDFrom(ctx)
+	}
+	rec = l.stamp(rec)
+	l.syncMu.Lock()
+	defer l.syncMu.Unlock()
+	if l.syncStopped {
+		l.dropped.Inc(rec.Level)
+		return ErrStopped
+	}
+	return l.writeRecord(rec)
 }
 
 // Summarize counts rec under key in the summary window, flushed every
@@ -207,6 +239,10 @@ func (l *Logger) Run(ctx context.Context) {
 				case rec := <-l.queue:
 					l.write(rec)
 				default:
+					// Taking syncMu waits out a synchronous write in progress.
+					l.syncMu.Lock()
+					l.syncStopped = true
+					l.syncMu.Unlock()
 					return
 				}
 			}
@@ -262,8 +298,11 @@ func (l *Logger) writeClosed() {
 	}
 }
 
-// write writes rec and counts it as written, or as dropped when the sink fails.
-func (l *Logger) write(rec Record) {
+// write writes rec for Run; a sink failure is counted, not returned.
+func (l *Logger) write(rec Record) { _ = l.writeRecord(rec) }
+
+// writeRecord writes rec and counts it as written, or as dropped when the sink fails.
+func (l *Logger) writeRecord(rec Record) error {
 	if rec.ID == "" {
 		rec.ID = newID()
 	}
@@ -271,9 +310,10 @@ func (l *Logger) write(rec Record) {
 	r.AddAttrs(attrs(rec)...)
 	if err := l.handler.Handle(context.Background(), r); err != nil {
 		l.dropped.Inc(rec.Level)
-		return
+		return err
 	}
 	l.written.Inc(rec.Level)
+	return nil
 }
 
 func newID() string {
