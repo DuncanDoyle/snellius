@@ -51,7 +51,7 @@ func TestEmitSyncMatchesRun(t *testing.T)          // same stamped record: EmitS
 func TestEmitSyncWithoutRun(t *testing.T)          // Run never started: line written, written counter +1
 func TestEmitSyncStamps(t *testing.T)              // request ID from ctx when empty; caller's Request.ID, Time, ID, Server kept
 func TestEmitSyncWhileDraining(t *testing.T)       // in syncBarrierHook (after stopped, before syncStopped): Emit drops, EmitSync writes
-func TestEmitSyncConcurrentWithEmit(t *testing.T)  // N goroutines each, Run running: every line parses as JSON (-race)
+func TestEmitSyncConcurrentWithEmit(t *testing.T)  // N goroutines each, Run running, queue sized for the async records: every line parses as JSON; every EmitSync returns nil and its unique ID appears exactly once (-race)
 func TestEmitSyncAfterStop(t *testing.T)           // after Run returns: errors.Is(err, ErrStopped), sink untouched, dropped +1
 func TestEmitSyncWriterError(t *testing.T)         // failing writer: its error returned, dropped +1
 func TestEmitSyncLevelDisabled(t *testing.T)       // ErrLevelDisabled, nothing written, no counter change; nil *Logger too
@@ -87,7 +87,7 @@ git commit -m "audit: EmitSync writes one record now and returns the sink's erro
 
 **Files:**
 - Create: `internal/authref/authref.go`, `internal/authref/authref_test.go`
-- Create: `pkg/auth/sar/kinds.go`, `pkg/auth/sar/kinds_test.go` (tests moved from `pkg/app/app_test.go:2158-2190`)
+- Create: `pkg/auth/sar/kinds.go`, `pkg/auth/sar/kinds_test.go` (`package sar_test`). Move every user of `newSARKinds` from `pkg/app/app_test.go`: `TestSARKindsCoverModelRefs` (`:2033`), the catalog test at `:2158-2190`, `TestFullReadWithoutInputKinds` (`:2203`) and `TestSARKindsFullReadIncludesEndpointSlices` (`:2217`). Move them with the `upstreamCatalog` helper (`:2146`). A test that needs `pkg/app` internals stays and calls `sar.NewKinds`.
 - Modify: `pkg/auth/sar/authorizer.go:188-259` (`authorize`, `listAttrs`, `CanList`) and `pkg/auth/sar/batch.go:66-76` (`ResolveLists`)
 - Modify: `pkg/app/kinds_sar.go` (deleted), the `pkg/app/app.go` call site
 
@@ -95,17 +95,20 @@ git commit -m "audit: EmitSync writes one record now and returns the sink's erro
 - Produces, in `internal/authref`. The rules take a resolved descriptor, so every `sar.Kinds` implementation keeps working: `sar` resolves through its own `Kinds.Lookup` and converts the `sar.Kind` at its boundary.
   - `type Resource struct { Group, Resource string; Namespaced bool }`
   - `func ObjectChecks(ref objects.Ref) bool`: the checks a list question cannot make (name ≤ 253 bytes).
-  - `func Object(r Resource, ref objects.Ref) (namespace string, ok bool)`: `ObjectChecks`, then the population namespace rule. A namespaced kind needs a namespace of 1 to 63 bytes. A cluster-scoped kind gets `""`.
-  - `func List(r Resource, namespace string) (string, bool)`: a namespaced kind with a namespace over 63 bytes is false, and `""` stays cluster-wide. A cluster-scoped kind gets `""`.
-  - `type Table struct{…}`; `func NewTable(served []kinds.Served) *Table`; `func (t *Table) Lookup(group, kind string) (Resource, bool)`. Core kinds win over a served duplicate (`pkg/app/kinds_sar.go:53-70`). Used by `sar.NewKinds` and by the adapter (Task 6).
+  - There are three separate checks. Mapping belongs to `Lookup`. The rules below assume a mapped kind.
+  - `func Population(r Resource, namespace string) (string, bool)`: the population namespace rule. A namespaced kind needs a namespace of 1 to 63 bytes, and a cluster-scoped kind gets `""`. It is used by `listAttrs`, and so by `authorize` and `ResolveLists` (`batch.go:66`).
+  - `func Object(r Resource, ref objects.Ref) (string, bool)`: `ObjectChecks`, then `Population(r, ref.Namespace)`.
+  - `func List(r Resource, namespace string) (string, bool)`: the ordinary list rule, used by `CanList`. A namespaced kind with a namespace over 63 bytes is false, and `""` stays a cluster-wide question. A cluster-scoped kind gets `""`.
+  - `type Table struct{…}`; `func NewTable(served []kinds.Served) *Table`; `func (t *Table) Lookup(group, kind string) (Resource, bool)`: false for an unmapped kind. Core kinds win over a served duplicate (`pkg/app/kinds_sar.go:53-70`). Used by `sar.NewKinds` and by the adapter (Task 6).
   - `func (t *Table) FullRead(catalog kinds.Catalog) []Resource`: the served kinds the catalog does not drop, then the core kinds. Events and CRDs are mapped but not full-read (`pkg/app/kinds_sar.go:21-32`).
 - Produces, in `pkg/auth/sar`: `func NewKinds(served []kinds.Served, catalog func() kinds.Catalog) Kinds`. A nil catalog acts as `kinds.Catalog{}`. `sar.Kind` and `sar.Kinds` are unchanged.
 
 - [ ] **Step 1: Write the failing tests**
-  - `authref_test.go`: a table test of `Object` and `List` over the design §4.2 cases. The cases are an unmapped kind, a 254-byte name, a namespaced ref with `""` and with a 64-byte namespace, a cluster-scoped kind with and without a namespace, and a namespaced list with `""`.
+  - `authref_test.go`: an unmapped kind is false from `Lookup`. A table test of `Population`, `Object` and `List` covers a 254-byte name, a namespaced ref with `""` and with a 64-byte namespace, a cluster-scoped kind with and without a namespace, and a namespaced list with `""`.
+  - In `pkg/auth/sar`, `TestEmptyNamespaceThreePaths` takes a namespaced kind with namespace `""`. `AuthorizeErr` and `ResolveLists` deny it without a SAR. `CanList` asks one cluster-wide list SAR.
   - `kinds_test.go`: the moved tests, plus `TestNewKindsNilCatalog` (`All` does not panic and keeps every kind). Add `TestNewKindsExactOrderAndKey`: an explicit ordered resource list and the literal key string that `All` returns today, with a served duplicate of a core kind. Capture both from `newSARKinds` at HEAD before the move.
 - [ ] **Step 2: Run to verify they fail.** `go test ./internal/authref/ ./pkg/auth/sar/ -run 'Object|List|NewKinds'`. Expected: FAIL to compile.
-- [ ] **Step 3: Implement.** Move the code. `authorize`, `listAttrs`, `CanList` and `ResolveLists` keep their answers and call `authref.Object` and `authref.List`.
+- [ ] **Step 3: Implement.** Move the code. `authorize`, `listAttrs`, `CanList` and `ResolveLists` keep their answers. `authorize` calls `authref.Object`, `listAttrs` calls `authref.Population`, and `CanList` calls `authref.List`.
 - [ ] **Step 4: Run** `go test ./internal/authref/ ./pkg/auth/sar/ ./pkg/app/ ./pkg/api/ -race`. Expected: PASS. No existing test changes, except the moved ones.
 - [ ] **Step 5: Commit**: `auth: reference checks in internal/authref; sar.NewKinds (D-171)`
 
@@ -136,11 +139,11 @@ func TestDecodeEvidenceNull(t *testing.T)      // "null" and empty input -> nil,
 
 **Files:**
 - Modify: `pkg/api/visible.go:206-211` (`(*view).member`)
-- Test: `pkg/api/prefetch_test.go` (new, `package api_test`, production `sar.Authorizer` as in `pkg/api/rule_test.go:848`)
+- Test: `pkg/api/prefetch_sar_test.go` (new, `package api_test`, production `sar.Authorizer` with `sar.NewKinds(pub.Model.Served, nil)`, and the identity, clock and rate setup of `pkg/api/rule_test.go:848`). The existing `pkg/api/prefetch_test.go` (`package api`) stays as it is.
 
 **Interfaces:**
-- Consumes: `authref.ObjectChecks` (Task 2).
-- Produces: two fixture constructors, `prefetchOverlongResource()` and `prefetchOverlongBasis()`, in `prefetch_test.go`. Task 7 reuses them through the shared world type.
+- Consumes: `authref.ObjectChecks` and `sar.NewKinds` (Task 2).
+- Produces: two fixture constructors in `prefetch_sar_test.go`, `prefetchOverlongResource()` and `prefetchOverlongBasis()`, each returning `(*engine.Published, []api.HandlerOption)`. Task 7 reuses them.
 
 - [ ] **Step 1: Write the failing test** (the HTTP half of criterion 2's prefetch case)
 
@@ -148,7 +151,7 @@ func TestDecodeEvidenceNull(t *testing.T)      // "null" and empty input -> nil,
 1. A projected finding whose resource has a 254-byte name, in a namespace the caller may list.
 2. The overlong ref in a finding's basis.
 
-Serve with `WithSecureMode()` and `sar.Authorizer`, so the view prefetches. Each subtest compares the projected report with the same fixture served by an authoriser without `BatchAuthorizer`, which makes a direct check. For subtest 1, the finding is also absent from `/findings`.
+Serve with `WithSecureMode()` and `sar.Authorizer`, so the view prefetches. Each subtest compares the projection with the same fixture served by a wrapper that hides `BatchAuthorizer`, so every check is direct. The projection is observed as the install's `/installs` entry, whose health and group rows `project` builds, together with `/findings`. For subtest 1, the finding is also absent from `/findings`.
 - [ ] **Step 2: Run to verify it fails.** `go test ./pkg/api/ -run PrefetchedAnswer`. Expected: FAIL, the prefetched side admits the ref.
 - [ ] **Step 3: Implement.** Change only the prefetched path of `member`. A prefetched allow for a ref that fails `authref.ObjectChecks` becomes a deny. Without a prefetched answer, `member` still calls `decide` directly, so a custom authoriser sees no change.
 - [ ] **Step 4: Run** `go test ./pkg/api/ -race`. Expected: PASS, all goldens unchanged.
@@ -167,20 +170,20 @@ Serve with `WithSecureMode()` and `sar.Authorizer`, so the view prefetches. Each
   - `func encodeResult(v any) ([]byte, error)`: `json.NewEncoder(&buf).Encode(v)`, the only encode call. `writeJSON` uses it.
   - `func installByID(p *engine.Published, id string) *engine.InstallModel`: the loop of `find`, which `find` then calls.
   - `func (h *handler) installSummary(v *view, p *engine.Published, i *engine.InstallModel) InstallSummary`, with the `ComputedAt` rule of `handlers.go:349-357`.
-  - `func findingRows(v *view, l linker, fs …, items …) []FindingRow`: the row loop of `findings.go:239-243`, with the parameter types of `findingRow` (`:180`).
-  - Finding detail splits in two, so the handler keeps its order: cursor check first, then linking of one page, then evidence.
-    1. `func (h *handler) findingHead(v *view, p *engine.Published, i *engine.InstallModel, id string) (findingHead, bool)` returns the row, the linker, the finding index and the unlinked affected refs (`[]objects.Ref` from `affectedOf`). It also calls `noteSubject`.
-    2. `func (h *handler) findingBody(fh findingHead, affected []LinkedRef, total int) FindingDetail` builds evidence, fix and next steps.
-    The handler runs `findingHead`, then `pageAffected` (a bad cursor fails here, before any evidence permission question), then links that page, then `findingBody`. The `Reader` links all the refs.
+  - `func findingRows(v *view, l linker, fs []health.Finding, items []int) []FindingRow`: the row loop of `findings.go:239-243`.
+  - Finding detail splits in two, so the handler keeps its order: row, then cursor check, then linking of one page, then evidence.
+    1. `func (h *handler) findingHead(v *view, p *engine.Published, i *engine.InstallModel, id string) (findingHead, bool)`. It runs `findFinding` and builds the row and `noteSubject`, as `findings.go:300-317` does. `type findingHead struct { v *view; p *engine.Published; i *engine.InstallModel; l linker; fs []health.Finding; k int; row FindingRow; refs []objects.Ref }`. It keeps the exact `fs` and `k` that `findFinding` returned, because a projected or named-only finding is not `i.Health.Findings[k]` (`findings.go:360-364`). `refs` is `affectedOf(…)` when the row is not restricted.
+    2. `func (h *handler) findingBody(fh findingHead, affected []LinkedRef) FindingDetail`. It builds evidence, fix and next steps from `fh.fs[fh.k]`, and both `CollectedAt` fields from `fh.p.ConfirmedAt`, as `findings.go:325-334` does. `Affected.Total` is `len(fh.refs)`. `Next` and `Prev` stay empty.
+    The handler runs `findingHead`, then `pageAffected` (a bad cursor fails here, as today), then links that page, then `findingBody`, and then sets `Affected.Next` and `Prev` from the page. The `Reader` links all the refs.
   - `func (h *handler) newDetail(v *view, p *engine.Published, i *engine.InstallModel, r *http.Request) *detail`. It is a handler method, because it builds `h.linker` and the detail keeps `h` for `d.h.routePaths` (`details.go:530`). Each entry point uses its own handler value and path memo. `startDetail` becomes `find`, then `h.view(r)`, then `newDetail`.
   - `func (d *detail) lookup(ref objects.Ref) (*unstructured.Unstructured, *Candidate)`: the body of `open`, which returns nil instead of writing. `open(w, ref)` keeps its signature and writes `notFoundInScope` on nil, so its four callers (`details.go:263`, `:466`, `:520`, `:1079`) do not change.
   - `type detailMiss int` with `missNone`, `missNoView` and `missNotInScope`. Then `func (d *detail) routeDetailOf(group string, ref objects.Ref) (RouteDetail, detailMiss)`. It gates on `explore.IsDetailRoute(group, ref.Kind)` with the path's group, before `lookup`. The handler maps `missNoView` to `noDetailView` and `missNotInScope` to `notFoundInScope`.
 
 - [ ] **Step 1: Characterize, before any extraction.** Add `characterize_test.go` (`package api`) and commit it on its own. It must pass at HEAD:
-  - `TestCharFindingDetailBadCursor`: a malformed `affectedCursor` gives today's status and body, and the authoriser saw zero evidence questions.
-  - `TestCharRouteDetailMisses`: a wrong group, an unsupported kind and an invisible route give `noDetailView`, `noDetailView` and `notFoundInScope` bodies.
+  - `TestCharFindingDetailBadCursor`: a malformed `affectedCursor` gives today's exact status and body. A recording authoriser's ordered list of questions equals a literal list captured at HEAD. The fixture's evidence and fix name refs that only `findingBody` asks about, so the list proves those questions are absent.
+  - `TestCharRouteDetailMisses`: a wrong group, an unsupported kind and an invisible route give the exact `noDetailView`, `noDetailView` and `notFoundInScope` bodies.
   - `TestCharFindingDetailAuditSubject`: the audit note's subject after `/findings/{id}`.
-  - `TestCharAffectedPageLinks`: on page 2 of affected objects, only that page's refs are linked (count linker calls through a test authoriser).
+  - `TestCharAffectedPageLinks`: on page 2 of affected objects, only that page's refs are linked. A package-private test hook `var linkedHook func(objects.Ref)`, called by `(linker).linked` (`link.go:159`) and nil in production, records the linked refs. Add the hook in this step.
 - [ ] **Step 2: Baseline.** `go test ./pkg/api/ -count=1 -json > .agents-tmp/api-before.json`.
 - [ ] **Step 3: Refactor.** Each handler calls its builders. Query parsing, paging and status codes stay in the handler.
 - [ ] **Step 4: Compare.** `go test ./pkg/api/ -race -count=1 -json > .agents-tmp/api-after.json`. Expected: the same set of passing test names (compare the `"Action":"pass"` lines by `Test`), and `git status pkg/api/testdata` clean.
@@ -190,7 +193,7 @@ Serve with `WithSecureMode()` and `sar.Authorizer`, so the view prefetches. Each
 
 **Files:**
 - Create: `pkg/api/library.go`
-- Create: `pkg/api/export_test.go` (`package api`). It is the one test bridge for `api_test`. This task adds `NewAdapterForTest`, and Tasks 7 and 8 add more.
+- Modify: `pkg/api/export_test.go` (`package api`, exists with `WithPathMemoCap`, which stays). It is the one test bridge for `api_test`. This task adds `NewAdapterForTest`, and Tasks 7 and 8 add more.
 - Test: `pkg/api/adapter_sar_test.go` (new, `package api_test`)
 
 **Interfaces:**
@@ -202,11 +205,11 @@ Serve with `WithSecureMode()` and `sar.Authorizer`, so the view prefetches. Each
 - Produces: `func NewAdapterForTest(a Authority, served []kinds.Served, scan bool) Authorizer` in `export_test.go`.
 
 - [ ] **Step 1: Write the failing tests** (criterion 2, question level)
-  - `TestAdapterMatchesSAR`: for `scan` in {false, true}, use one recording fake checker. Build a `sar.Authorizer` with `NamedGetScan: scan`, and the adapter over an `Authority` that is backed by the same checker and records its calls.
-    - Ask every question type over the design §4.2 cases, plus a ref that the list denies and a get allows. Both sides return the same `(bool, error)`.
-    - The recorded calls must match. Invalid inputs make zero calls, and valid ones carry the exact normalised namespace.
-    - Each run gets a fresh checker and a fresh SAR cache.
-  - `TestAdapterErrorOnOneQuestion`: a checker that fails `list` of HTTPRoutes in one namespace. Both sides return an error for that question and answer the others.
+  - `TestAdapterMatchesSAR`: for `scan` in {false, true}, ask population, named and list questions over the design §4.2 cases, plus a ref that the list denies and a get allows. Use `sar.NewKinds(served, nil)` as the SAR mapping.
+    - Each question case gets a fresh recording checker and a fresh `sar.Authorizer` (`NamedGetScan: scan`), with an empty cache. The adapter gets an `Authority` backed by its own fresh checker of the same rules.
+    - Both sides return the same `(bool, error)`. Their recorded calls are equal. Invalid inputs make zero calls, and valid ones carry the exact normalised namespace.
+  - `TestAdapterFullRead`: the adapter calls `MayReadAll` once and returns its answer. `sar.Authorizer` over the same grants gives the same answer. Its checker saw list questions for the resources of `sar.NewKinds(served, nil).All()` and nothing else.
+  - `TestAdapterErrorOnOneQuestion`: a checker that fails `list` of HTTPRoutes in one namespace. Both sides return an error for that question, with no fallback `get` asked, and answer the others.
 - [ ] **Step 2: Run to verify they fail.** `go test ./pkg/api/ -run Adapter`. Expected: FAIL to compile.
 - [ ] **Step 3: Implement** the interface and the adapter in `library.go`.
 - [ ] **Step 4: Run** `go test ./pkg/api/ -run Adapter -race`. Expected: PASS.
@@ -225,7 +228,11 @@ Serve with `WithSecureMode()` and `sar.Authorizer`, so the view prefetches. Each
 **Interfaces:**
 - Consumes: Tasks 2, 3, 5 and 6.
 - Produces: `Reader`, `NewReader(opts ...HandlerOption) *Reader`, `(*Reader).WithNamedGetScan() *Reader` (returns a copy and leaves `r` unchanged), `InstallSummary`, `Findings`, `FindingDetail` and `RouteDetail` with the exact signatures and doc comments of design §4.3, and `ErrNotSynced`, `ErrNotFound` and `ErrEncoding`.
-- Produces: unexported `func (r *Reader) readRaw(ctx context.Context, op readOp, p *engine.Published, install string, key any, a Authority) ([]byte, error)`, which returns the `encodeResult` bytes before decoding. Also `func decodeResult[T any](b []byte) (T, error)`, which decodes with `UseNumber` and wraps failures as `ErrEncoding`. Each public read is `readRaw`, then `decodeResult`.
+- Produces, unexported: one raw function per read, which returns the `encodeResult` bytes before decoding and wraps an encode failure as `ErrEncoding`:
+  - `func (r *Reader) installSummaryRaw(ctx context.Context, p *engine.Published, install string, a Authority) ([]byte, error)`
+  - `findingsRaw` and `findingDetailRaw` (which adds `findingID string`) follow the same pattern.
+  - `routeDetailRaw` adds `route objects.Ref`.
+  Also `func decodeResult[T any](b []byte) (T, error)`. It decodes with `UseNumber` into a fresh `T`. On failure it returns the zero `T` and an error wrapping `ErrEncoding`. Each public read is its raw function, then `decodeResult`.
 
 **Each read, in order:**
 1. A nil `p`, or a model that is not synced, is `ErrNotSynced`.
@@ -244,21 +251,19 @@ Serve with `WithSecureMode()` and `sar.Authorizer`, so the view prefetches. Each
 
 ```go
 func TestReaderEquivalence(t *testing.T)             // criterion 1: GoldenWorlds + secure rule worlds x five authorities
-func TestReaderEquivalenceSAR(t *testing.T)          // criterion 2: same table with sar.Authorizer serving HTTP, fresh checker and cache per run
-func TestReaderPrefetchFixtures(t *testing.T)        // criterion 2 prefetch: both Task 4 fixtures; Reader and HTTP projections equal; overlong resource absent from Findings
+func TestReaderEquivalenceSAR(t *testing.T)          // criterion 2: same table for scan off and on; HTTP served by sar.Authorizer (sar.NewKinds(pub.Model.Served, nil), NamedGetScan matching), Reader copy matching; fresh checker and cache per run
+func TestReaderPrefetchFixtures(t *testing.T)        // criterion 2 prefetch: both Task 4 fixtures; Reader InstallSummary == /installs entry and Reader Findings == /findings rows (the projection); overlong resource absent from Findings
 func TestReaderThirdCallFails(t *testing.T)          // an Authority failing its third call: wrapped error and zero result from every read
-func TestReaderIndependentPublications(t *testing.T) // criterion 4
+func TestReaderIndependentPublications(t *testing.T) // criterion 4: A and B equal in every topology-key component (install ID, Snapshot.Source, computed generation, Model.Seq, delegation visibility; paths.go:116-123), non-nil computed views; one route opened in both has different paths
 func TestReaderRouteKindGate(t *testing.T)           // criterion 5: Gateway as route, unsupported kind, wrong group -> ErrNotFound and the HTTP 404 bodies
 func TestReaderAffectedList(t *testing.T)            // criterion 6: > 50 visible plus hidden
 func TestReaderShowsNoMore(t *testing.T)             // criterion 7, all three bullets
 func TestReaderErrors(t *testing.T)                  // criterion 9 incl. two installs; absent install, finding and route -> ErrNotFound; authz error beats a miss
 func TestReaderNamedGetScan(t *testing.T)            // get-only authority: hidden on the original Reader, shown on WithNamedGetScan(), original still hides after the copy is used; matches HTTP with sar NamedGetScan
-func TestReaderOptions(t *testing.T)                 // WithCommands, install features, backend consumers, policy interpreters change Reader output as HTTP; an HTTP-only option does not
+func TestReaderOptions(t *testing.T)                 // WithCommands, WithInstallCommands (precedence and fallback, handlers.go:158-165), WithInstallFeatures and WithBackendConsumers change Reader output as they change HTTP; a recording WithPolicyInterpreters factory is consulted and bodies equal HTTP; an HTTP-only option (WithRequestAudit) changes nothing
 // library_internal_test.go
 func TestReaderIsolation(t *testing.T)               // criterion 8: outer note, denial flag, check count, error unchanged; Authority sees ctx's deadline, cancellation and a caller value; many goroutines, -race
 ```
-
-Before writing `TestReaderOptions`, find each option's exported name in `pkg/api` (the design lists commands, install features, backend consumers and policy interpreters).
 
 - [ ] **Step 2: Run to verify they fail.** `go test ./pkg/api/ -run Reader`. Expected: FAIL to compile.
 - [ ] **Step 3: Implement** per the order above.
@@ -268,26 +273,26 @@ Before writing `TestReaderOptions`, find each option's exported name in `pkg/api
 ### Task 8: round-trip suite
 
 **Files:**
-- Modify: `pkg/api/export_test.go`: `ReadRawForTest` (calls `readRaw`), `EncodeResultForTest` (`encodeResult`), and `DecodeResultForTest[T]` (`decodeResult[T]`)
+- Modify: `pkg/api/export_test.go`. It exports `InstallSummaryRawForTest`, `FindingsRawForTest`, `FindingDetailRawForTest` and `RouteDetailRawForTest`, which are method values of the Task 7 raw functions. It also exports `EncodeResultForTest` (`encodeResult`) and `func DecodeResultForTest[T any](b []byte) (T, error)` (`decodeResult[T]`).
 - Test: `pkg/api/roundtrip_test.go` (new, `package api_test`)
 
 **Interfaces:**
-- Consumes: Task 7's `readRaw` and `decodeResult` through `export_test.go`.
+- Consumes: Task 7's raw functions and `decodeResult` through `export_test.go`.
 
 - [ ] **Step 1: Write the tests** (criterion 3, three assertions plus the listed fixtures)
 
 ```go
-func TestRoundTripReader(t *testing.T)         // assertion 1: ReadRawForTest bytes == EncodeResultForTest(decoded Reader result), every op and fixture of criterion 1
+func TestRoundTripReader(t *testing.T)         // assertion 1: *RawForTest bytes == EncodeResultForTest(decoded Reader result), every op and fixture of criterion 1
 func TestRoundTripAgainstHTTP(t *testing.T)    // assertion 2: generic canonicalisation (UseNumber into any, sorted keys); HTTP side extracts envelope and joins pages
 func TestRoundTripDirectBody(t *testing.T)     // assertion 3: route detail; finding detail with one affected page
-func TestRoundTripEvidenceKinds(t *testing.T)  // 11 health kinds, 3 API kinds, unknown RawEvidence, custom type with own kind
-func TestRoundTripExactKind(t *testing.T)      // kind + Kind collision -> *health.RawEvidence, same bytes as HTTP
+func TestRoundTripEvidence(t *testing.T)       // one table drives assertions 1-3 per row: 11 health kinds, 3 API kinds, unknown RawEvidence, custom type with own kind, kind+Kind collision (-> *health.RawEvidence)
 func TestRoundTripReusedKind(t *testing.T)     // documented loss: *health.ProcessEvidence without the extra field; HTTP keeps it
-func TestRoundTripBadKind(t *testing.T)        // kind number and kind null -> ErrEncoding, no result
+func TestRoundTripBadEvidence(t *testing.T)    // via FindingDetail: kind number, kind null, a recognised kind with a field of the wrong JSON type -> ErrEncoding, zero result; whole-evidence null -> today's result
 func TestRoundTripHiddenRoute(t *testing.T)    // KGWUI-023: EndpointsEvidence.Routes empty; model evidence still holds the route
 func TestRoundTripBigNumber(t *testing.T)      // FilterDTO.Config integer above 2^53 keeps its digits as json.Number
+func TestRoundTripNilCollections(t *testing.T) // Go-value checks: an absent and a fully hidden omitempty collection are both nil
 func TestRoundTripMutation(t *testing.T)       // mutate every reachable field; publication and a second read unchanged; concurrent, -race
-func TestRoundTripEncodingError(t *testing.T)  // EncodeResultForTest on a func-valued field and DecodeResultForTest on a type with a failing UnmarshalJSON -> ErrEncoding
+func TestRoundTripEncodingError(t *testing.T)  // a FindingDetail read whose custom evidence MarshalJSON fails -> errors.Is(ErrEncoding), zero result; DecodeResultForTest on a type whose UnmarshalJSON fills a field then fails -> ErrEncoding, zero T
 ```
 
 - [ ] **Step 2: Run** `go test ./pkg/api/ -run RoundTrip -race`. Expected: PASS. A failure here is a defect in Task 3 or Task 7. Fix it there, and do not weaken the test.
